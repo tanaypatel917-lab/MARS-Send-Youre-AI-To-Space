@@ -9,6 +9,8 @@ export interface ShellElement {
   checked?: boolean;
   disabled?: boolean;
   scrollTop: number;
+  readonly scrollHeight?: number;
+  readonly clientHeight?: number;
   scrollLeft: number;
   selectionStart?: number | null;
   selectionEnd?: number | null;
@@ -47,6 +49,20 @@ type AttributeValue = string | boolean;
 type Child = ShellElement | ShellText | string | number | null | undefined;
 
 const TAGS = new Set([
+  "blockquote",
+  "br",
+  "code",
+  "em",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
   "article",
   "aside",
   "button",
@@ -105,7 +121,7 @@ export function disclosure(
 export function h(
   doc: ShellDocument,
   tag: string,
-  attrs: Record<string, AttributeValue> | undefined,
+  attrs: Record<string, AttributeValue> = {},
   ...children: Child[]
 ): ShellElement {
   if (!TAGS.has(tag)) throw new Error("Unsupported element.");

@@ -1,6 +1,7 @@
 import { fail } from "@mars/team-chat";
 import {
   ASSISTANT_CHANNEL,
+  ASSISTANT_DELTA_CHANNEL,
   ASSISTANT_SETUP_CHANNEL,
 } from "../shared/assistant";
 import { BRIDGE_CHANNEL, bridgeFailure } from "../shared/methods";
@@ -16,7 +17,10 @@ import type { TeamChatBridge } from "./team-chat-bridge";
 
 export type IpcEventLike = {
   sender: object;
-  senderFrame: { url: string } | null;
+  senderFrame: {
+    url: string;
+    send?: (channel: string, data: unknown) => void;
+  } | null;
 };
 
 type SenderPolicy = {
@@ -63,7 +67,10 @@ export function registerAssistantBridge(
     if (!trustedSender(event, options))
       return { ok: false, error: "Chat request refused." };
     try {
-      return await assistant.call(payload);
+      return await assistant.call(payload, (delta) => {
+        if (trustedSender(event, options))
+          event.senderFrame?.send?.(ASSISTANT_DELTA_CHANNEL, delta);
+      });
     } catch {
       return { ok: false, error: "Chat is unavailable. Please try again." };
     }

@@ -795,6 +795,179 @@ p {
 .message-user .message-content {
   color: var(--muted);
 }
+.gen-message {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.gen-message > :first-child,
+.gen-message > :first-child > :first-child,
+.gen-card p:first-child {
+  margin-top: 0;
+}
+.gen-message > :last-child {
+  margin-bottom: 0;
+}
+.gen-part {
+  display: contents;
+}
+.gen-message:empty::before {
+  content: "Thinking…";
+  color: var(--muted);
+}
+.gen-message pre {
+  overflow: auto;
+  padding: 10px;
+  background: var(--infoBg);
+  border-radius: 6px;
+  font: 12px / 1.6 var(--mono);
+}
+.gen-message code {
+  font-family: var(--mono);
+}
+.gen-message blockquote {
+  margin-inline: 0;
+  border-left: 2px solid var(--borderMuted);
+  padding-left: 12px;
+}
+.gen-card {
+  margin-block: 12px;
+  padding: 14px;
+  border: 1px solid var(--borderMuted);
+  border-radius: 10px;
+  background: var(--cardBg);
+}
+.gen-card h3 {
+  margin: 4px 0 10px;
+  font-size: 15px;
+  font-weight: 550;
+}
+.gen-label,
+.gen-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.gen-label {
+  display: block;
+  margin-bottom: 8px;
+  font: 11px / 1.5 var(--mono);
+}
+.gen-card :is(button, input, select) {
+  border-radius: 6px;
+}
+.gen-card input:not([type="checkbox"], [type="range"]),
+.gen-card select {
+  background: var(--infoBg);
+  color: var(--fg);
+  border: 1px solid var(--borderMuted);
+  padding: 7px 10px;
+}
+.gen-buttons,
+.gen-metrics {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gen-buttons button,
+.gen-fields button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.gen-metrics {
+  margin: 0;
+}
+.gen-metrics > div {
+  flex: 1 1 130px;
+  min-width: 0;
+  border-radius: 6px;
+  padding: 10px;
+  background: var(--infoBg);
+}
+.gen-metrics dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.gen-metrics dd {
+  margin: 3px 0 0;
+  font-size: 18px;
+}
+.gen-trend {
+  display: inline-block;
+  margin-left: 6px;
+  border: 1px solid var(--borderMuted);
+  border-radius: 12px;
+  padding: 0 6px;
+  font: 11px / 1.7 var(--body);
+}
+.gen-trend.up,
+.gen-diff .added,
+.gen-outcome {
+  color: var(--success);
+}
+.gen-trend.down,
+.gen-diff .removed {
+  color: var(--error);
+}
+.gen-overflow {
+  overflow: auto;
+  max-height: 320px;
+}
+.gen-table table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+.gen-table :is(th, td) {
+  padding: 5px 8px;
+  text-align: start;
+  border-bottom: 1px solid var(--borderMuted);
+}
+.gen-table th button {
+  border: 0;
+  padding: 4px 0;
+  font-weight: 550;
+}
+.gen-table th[aria-sort="ascending"] button::after {
+  content: " ↑";
+}
+.gen-table th[aria-sort="descending"] button::after {
+  content: " ↓";
+}
+.gen-table tr[data-selected] {
+  background: var(--selectedBg);
+}
+.gen-fields,
+.gen-fields label {
+  display: grid;
+  gap: 4px;
+}
+.gen-fields {
+  gap: 10px;
+}
+.gen-fields button {
+  justify-self: start;
+}
+.gen-readout {
+  margin-left: 8px;
+  color: var(--muted);
+}
+.gen-diff {
+  max-height: 320px;
+}
+.gen-card summary {
+  cursor: pointer;
+}
+.gen-skeleton {
+  color: var(--muted);
+}
+.gen-skeleton span {
+  display: block;
+  height: 8px;
+  max-width: 50%;
+  border-radius: 10px;
+  background: var(--borderMuted);
+  margin-top: 8px;
+}
 .message-handoff {
   font-size: 10px;
   padding: 6px 10px;
