@@ -398,6 +398,7 @@ p {
 }
 
 .status-bar {
+  position: relative;
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
@@ -560,6 +561,157 @@ p {
   overflow: hidden;
   text-indent: -9999px;
   background: url("./orbit.svg") center / contain no-repeat;
+}
+.recorded-sample {
+  overflow: auto;
+}
+.sample-sheet {
+  width: min(100%, 720px);
+  margin: 0 auto;
+  padding: clamp(20px, 4vw, 48px);
+}
+.sample-sheet .eyebrow {
+  font: 10px / 1.5 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #c1a892;
+}
+.sample-sheet h1 {
+  margin: 8px 0;
+  font: 500 clamp(32px, 4vw, 52px) / 1.1 var(--display);
+  letter-spacing: -0.04em;
+}
+.sample-lede,
+.sample-note {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.sample-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 10px;
+  margin: 24px 0;
+}
+.sample-result,
+.sample-disclosure {
+  padding: 16px;
+  background: var(--cardBg);
+  border: 1px solid var(--borderMuted);
+  border-radius: 10px;
+}
+.sample-result p,
+.sample-result h2 {
+  margin: 0 0 4px;
+}
+.sample-disclosure {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.sample-disclosure summary {
+  cursor: pointer;
+}
+.sample-disclosure[open] > summary {
+  margin-bottom: 12px;
+}
+.sample-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sample-actions .start-task {
+  margin: 0;
+}
+.intro-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+  margin: 0 auto 8px;
+  pointer-events: none;
+}
+.intro-slot .orbit-mark {
+  display: block;
+  margin: 0;
+}
+.intro-planet {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+.intro-slot[data-intro-frame] .orbit-mark {
+  opacity: 0;
+}
+.intro-slot[data-intro-dock] .orbit-mark {
+  opacity: 1;
+  transition: opacity 260ms ease-out;
+}
+.assistant-main .workspace-toolbar {
+  position: relative;
+}
+.intro-skip {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 6px);
+  right: 16px;
+  border: 1px solid var(--borderMuted);
+  border-radius: 6px;
+  background: var(--pageBg);
+  color: var(--fg);
+  padding: 5px 9px;
+  font-size: 11px;
+}
+.intro-preview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--pageBg);
+  color: var(--paper);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.intro-preview .intro-slot {
+  height: min(100%, 64px);
+  width: auto;
+  aspect-ratio: 1;
+  margin: 0;
+}
+.intro-preview .orbit-mark {
+  width: 100%;
+  height: 100%;
+}
+.intro-preview .intro-skip {
+  position: static;
+  color: inherit;
+  padding: 4px;
+  border-color: currentColor;
+}
+.intro-preview .intro-skip:hover:not(:disabled) {
+  background: var(--paper);
+  color: var(--paperInk);
+}
+.sample-link {
+  margin-left: 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  padding: 8px 4px;
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-width: 900px), (max-height: 720px) {
+  .intro-slot {
+    width: 72px;
+    height: 72px;
+  }
 }
 .suggestion-grid {
   display: grid;
@@ -1961,8 +2113,9 @@ p {
   .assistant-welcome {
     flex-shrink: 0;
   }
-  .assistant-welcome .orbit-mark {
-    display: none;
+  .assistant-welcome .intro-slot {
+    width: 54px;
+    height: 54px;
   }
   .assistant-welcome h1 {
     max-width: none;

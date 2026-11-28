@@ -33,6 +33,62 @@ const REQUIRE_ELECTRON_XVFB = process.env.MARS_REQUIRE_ELECTRON_XVFB === "1";
 const PACKAGED_ELECTRON = process.env.MARS_PACKAGED_ELECTRON;
 
 test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
+  "Chromium welcome timeline releases art, focus and input on every handoff",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mars-intro-"));
+    try {
+      const result = await Bun.build({
+        entrypoints: [join(import.meta.dir, "fixtures/intro-lifecycle.ts")],
+        outdir: dir,
+        target: "browser",
+      });
+      if (!result.success) throw new Error(result.logs.join("\n"));
+      await copyFile(
+        new URL("../src/renderer/shell.css", import.meta.url),
+        join(dir, "shell.css"),
+      );
+      await writeFile(
+        join(dir, "index.html"),
+        `<!doctype html><link rel="stylesheet" href="./shell.css"><div class="brand-row"><strong class="brand">MARS</strong></div><main class="assistant-main"><header class="workspace-toolbar"></header><div class="intro-slot" data-welcome-mark aria-hidden="true"></div><h1 id="welcome-heading" tabindex="-1">Welcome</h1><button class="task">Start</button><textarea>my draft</textarea></main><footer class="status-bar">Workbench</footer><script type="module" src="./intro-lifecycle.js"></script>`,
+      );
+      await writeFile(
+        join(dir, "test.cjs"),
+        `
+      const {app,BrowserWindow}=require('electron');
+      const timer=setTimeout(()=>app.exit(2),12000);
+      app.whenReady().then(()=>{
+        const w=new BrowserWindow({webPreferences:{backgroundThrottling:false}});
+        w.on('page-title-updated',(_,title)=>{
+          if(title==='PASS'||title.startsWith('FAIL:')){console.log(title);clearTimeout(timer);app.exit(title==='PASS'?0:1);}
+        });
+        w.loadFile(require('node:path').join(__dirname,'index.html'));
+      });
+    `,
+      );
+      const proc = Bun.spawn(
+        [
+          "xvfb-run",
+          "-a",
+          ELECTRON_BIN,
+          join(dir, "test.cjs"),
+          "--disable-gpu",
+        ],
+        { env: { ...process.env, HOME: dir }, stdout: "pipe", stderr: "pipe" },
+      );
+      const [status, out, err] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      if (status !== 0) throw new Error(out + err);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  20000,
+);
+
+test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
   "a crashed renderer recovers in the same window and a crash loop stops on a static page",
   async () => {
     const home = await mkdtemp(join(tmpdir(), "mars-shell-crash-"));
@@ -334,6 +390,45 @@ test.skipIf(!PACKAGED_ELECTRON)(
       }>("window.marsWorkbench['workbench.describe']({})");
       expect(describe.ok).toBe(true);
       expect(describe.result?.workspaceLabel).toBe("demo-project");
+      await waitForCondition(
+        cdp,
+        "Boolean(document.querySelector('.sample-link')) && !document.querySelector('#assistant-composer-input')?.disabled",
+        "the actionable Assistant welcome",
+      );
+      const ax = (await cdp.send("Accessibility.getFullAXTree")) as {
+        nodes: {
+          ignored: boolean;
+          name?: { value?: string };
+          role?: { value?: string };
+        }[];
+      };
+      const names = ax.nodes
+        .filter((n) => !n.ignored && n.role?.value === "button")
+        .map((n) => n.name?.value?.trim());
+      expect(names).toContain("Explore sample run");
+      expect(
+        names.some((name) => name?.startsWith("Start a coding task")),
+      ).toBe(true);
+      await cdp.evaluate("document.querySelector('.sample-link').click()");
+      expect(await cdp.evaluate("document.activeElement?.id")).toBe(
+        "sample-heading",
+      );
+      await cdp.evaluate(
+        "document.querySelector('[data-disclosure-key=\"sample:diff\"] summary').click();document.querySelector('[data-disclosure-key=\"sample:evidence\"] summary').click()",
+      );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('[data-panel=sample]').innerText",
+        ),
+      ).toContain("No check log available.");
+      await cdp.evaluate(
+        "document.querySelector('[data-focus-key=sample-back]').click()",
+      );
+      expect(
+        await cdp.evaluate(
+          "Boolean(document.getElementById('assistant-composer-input'))",
+        ),
+      ).toBe(true);
       expect(
         await cdp.evaluate(
           "window.marsExtensions.list().then(entries => Object.fromEntries(['mcp','skill','plugin'].map(kind => [kind, entries.filter(e => e.kind === kind && !e.installed).length])))",

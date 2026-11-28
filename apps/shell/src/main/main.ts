@@ -14,11 +14,13 @@ import {
 import { createAssistant } from "./assistant";
 import { explicitConnection, resolveConnection } from "./connection";
 import { createDesktop } from "./desktop";
+import { prepareIntroProfile } from "./intro-profile";
 import {
   registerAssistantBridge,
   registerBridge,
   registerPatchHandoff,
   registerTeamChatBridge,
+  registerWelcomeBridge,
 } from "./ipc";
 import { createPatchHandoff } from "./patch-handoff";
 import {
@@ -66,6 +68,9 @@ app.on("web-contents-created", (_event, contents) => {
 
 app.on("ready", async () => {
   if (!primary) return;
+  const profile = managed
+    ? await prepareIntroProfile(app.getPath("userData"))
+    : undefined;
   const defaultSession = session.defaultSession;
   defaultSession.setPermissionRequestHandler(
     (_webContents, _permission, callback) => callback(false),
@@ -134,6 +139,7 @@ app.on("ready", async () => {
   mainWindow = window;
   const openRenderer = installRendererRecovery(window);
   const senderPolicy = { trustedOrigin, trustedContents: window.webContents };
+  if (profile) registerWelcomeBridge(ipcMain, profile, senderPolicy);
   const newBridge = () =>
     createReconnectingBridge({
       resolve: () => (desktop ? desktop.resolve() : resolveConnection()),

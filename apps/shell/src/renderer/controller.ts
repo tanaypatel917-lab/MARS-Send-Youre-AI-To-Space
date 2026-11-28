@@ -32,6 +32,7 @@ import {
   type ShellState,
   type WorkspacePage,
 } from "./view";
+import type { WelcomePhase } from "./welcome-intro";
 
 const TEXT_MEDIA_TYPES = new Set(["application/json", "application/x-ndjson"]);
 const MAX_RENDERED_ARTIFACT_BYTES = 256 * 1024;
@@ -145,6 +146,7 @@ export function createController(
   extensions?: ExtensionsApi,
   scheduleRefresh?: (tick: () => void, delay: number) => () => void,
   patchHandoff?: PatchHandoffApi,
+  inspectWelcome?: (phase: WelcomePhase) => void,
 ) {
   let extensionState: ExtensionState = {
     items: [],
@@ -270,6 +272,12 @@ export function createController(
       .find((el) => el.getAttribute("data-extension-id") === extensionAnchorId)
       ?.getBoundingClientRect?.().top;
   let renderedTaskKey: string | undefined;
+  const openSample = () => {
+    page = "sample";
+    closeTeamChat();
+    render();
+    doc.getElementById("sample-heading")?.focus({ preventScroll: true });
+  };
   const render = () => {
     if (disposed) return;
     const oldLibraryOffset = libraryScroller()?.scrollTop;
@@ -364,6 +372,7 @@ export function createController(
               onSend: () => void sendAssistant(),
               onSettings: () => void assistantSettings(),
               onNew: () => selectChat(globalThis.crypto.randomUUID()),
+              onSample: openSample,
               onSelect: selectChat,
               onTask: (text) => {
                 if (text && text !== composer.request.trim())
@@ -494,7 +503,10 @@ export function createController(
         [el.scrollLeft, el.scrollTop] as const,
       ]),
     );
-    const nextTaskKey = state.selectedTask && taskKey(state.selectedTask);
+    const nextTaskKey =
+      page === "sample"
+        ? "recorded:csv"
+        : state.selectedTask && taskKey(state.selectedTask);
     const details = () =>
       Array.from(root.querySelectorAll("[data-disclosure-key]"));
     const expanded = new Set(
@@ -506,6 +518,18 @@ export function createController(
     );
     renderedTaskKey = nextTaskKey;
     root.replaceChildren(renderShell(doc, state));
+    inspectWelcome?.(
+      page !== "chat" ||
+        teamState.open ||
+        assistantState.sessions.length > 0 ||
+        assistantState.draft
+        ? "other"
+        : assistantState.loading
+          ? "loading"
+          : assistantLoaded
+            ? "welcome"
+            : "static",
+    );
     const library = libraryScroller();
     if (library && oldLibraryOffset !== undefined) {
       library.scrollTop = oldLibraryOffset;
@@ -2108,5 +2132,5 @@ export function createController(
     cancelRefresh = undefined;
   };
 
-  return { load, settled, dispose };
+  return { load, settled, dispose, openSample };
 }

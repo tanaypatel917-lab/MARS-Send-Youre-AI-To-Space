@@ -9,6 +9,7 @@ import {
   type PatchHandoffResult,
 } from "../shared/patch-handoff";
 import { TEAM_CHAT_CHANNEL } from "../shared/team-chat";
+import { INTRO_CLAIM, INTRO_SEEN } from "../shared/welcome";
 import type { createAssistant } from "./assistant";
 import type { Bridge } from "./bridge";
 import { RendererExportParamsSchema } from "./protocol";
@@ -52,6 +53,20 @@ function trustedSender(event: IpcEventLike, policy: SenderPolicy): boolean {
   } catch {
     return false;
   }
+}
+
+export function registerWelcomeBridge(
+  ipc: IpcMainLike,
+  profile: { claim(): boolean; finish(): Promise<void> },
+  options: SenderPolicy,
+) {
+  ipc.handle(
+    INTRO_CLAIM,
+    (event) => trustedSender(event, options) && profile.claim(),
+  );
+  ipc.handle(INTRO_SEEN, (event) =>
+    trustedSender(event, options) ? profile.finish() : undefined,
+  );
 }
 
 export function registerAssistantBridge(

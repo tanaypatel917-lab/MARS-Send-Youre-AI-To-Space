@@ -16,6 +16,7 @@ import type {
   safeStorage,
 } from "electron";
 import { DESKTOP_MODEL_CHANNEL } from "../shared/desktop-model";
+import { HELP_REPLAY, HELP_SAMPLE } from "../shared/welcome";
 import { resolveDockerHost } from "./docker-host";
 import { resolveDockerPath } from "./docker-path";
 import {
@@ -569,6 +570,19 @@ export async function createDesktop(
       ...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
       projectMenu,
       { role: "editMenu" },
+      {
+        role: "help",
+        submenu: [
+          {
+            label: "Replay intro",
+            click: () => window.webContents.send(HELP_REPLAY),
+          },
+          {
+            label: "Explore sample run",
+            click: () => window.webContents.send(HELP_SAMPLE),
+          },
+        ],
+      },
     ]),
   );
 

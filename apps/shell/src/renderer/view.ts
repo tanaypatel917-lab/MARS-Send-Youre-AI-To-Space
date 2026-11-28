@@ -3,8 +3,6 @@ import type {
   EventEnvelope,
   ReviewVerificationView,
   Task,
-  VerificationCheckLogs,
-  VerificationEvidenceRecord,
   VerificationView,
 } from "@mars/contracts";
 import type { TranscriptProjection } from "@mars/ui-core";
@@ -19,6 +17,8 @@ import type { PatchHandoffResult } from "../shared/patch-handoff";
 import { type AssistantViewState, renderAssistant } from "./assistant-view";
 import { disclosure, h, type ShellDocument, type ShellElement } from "./dom";
 import { type ExtensionState, renderExtensions } from "./extensions-view";
+import { checkResults, patchFile } from "./review-pieces";
+import { renderSample } from "./sample-view";
 import { renderSettings } from "./settings-view";
 import { STATUS_LABEL, VERIFICATION_LABEL } from "./strings";
 import { renderTeamChatPane, type TeamChatViewState } from "./team-chat-view";
@@ -76,7 +76,12 @@ export type ExportViewState = {
   handoff?: PatchHandoffResult;
 };
 
-export type WorkspacePage = "chat" | "tasks" | "extensions" | "settings";
+export type WorkspacePage =
+  | "chat"
+  | "tasks"
+  | "extensions"
+  | "settings"
+  | "sample";
 export type ShellState = {
   page?: WorkspacePage;
   settingsError?: string | undefined;
@@ -1001,42 +1006,6 @@ function taskInspector(doc: ShellDocument, task: Task): ShellElement {
   );
 }
 
-function checkResults(
-  doc: ShellDocument,
-  record: VerificationEvidenceRecord,
-  logs: VerificationCheckLogs | undefined,
-): ShellElement[] {
-  return record.checks.map((check, index) => {
-    const log = logs?.checks.find((entry) => entry.check_index === index);
-    return h(
-      doc,
-      "article",
-      { class: "record" },
-      untrusted(doc, check.check_id ?? check.path, "required check"),
-      h(
-        doc,
-        "p",
-        {},
-        `${check.status} · ${check.duration_ms} ms${check.exit_code === undefined ? "" : ` · exit ${check.exit_code}`}`,
-      ),
-      check.reason ? untrusted(doc, check.reason, "check reason") : null,
-      log
-        ? disclosure(
-            doc,
-            "patch-details",
-            `check:${record.run_id}:${index}`,
-            log.capture_truncated
-              ? "Check log (excerpt; later output was discarded)"
-              : "Check log (output tail)",
-            untrusted(doc, log.output_tail, "sandbox check output"),
-          )
-        : check.kind === "host_test"
-          ? h(doc, "p", { class: "muted" }, "No check log available.")
-          : null,
-    );
-  });
-}
-
 function verificationSection(
   doc: ShellDocument,
   view: ReviewVerificationView | undefined,
@@ -1110,17 +1079,6 @@ function verificationSection(
   );
 }
 
-function countPatch(patch: string): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const line of patch.split(/\r?\n/)) {
-    if (line.startsWith("+++") || line.startsWith("---")) continue;
-    if (line.startsWith("+")) added++;
-    else if (line.startsWith("-")) removed++;
-  }
-  return { added, removed };
-}
-
 export function patchExportBlocker(state: ShellState): string | undefined {
   if (state.diffError)
     return "The diff is unavailable. Refresh the review to try again.";
@@ -1152,31 +1110,9 @@ function changesSection(doc: ShellDocument, state: ShellState): ShellElement {
   const verification = state.verification;
   const exportState = state.patchExport;
 
-  const files = (diff?.files ?? []).map((file) => {
-    const counts = countPatch(file.patch);
-    return h(
-      doc,
-      "article",
-      { class: "change-file" },
-      h(
-        doc,
-        "p",
-        { class: "change-summary" },
-        `${file.status} · +${counts.added} −${counts.removed}`,
-      ),
-      untrusted(doc, file.path, "workspace diff"),
-      diff?.digest
-        ? h(doc, "small", { class: "digest" }, `sha256 ${diff.digest}`)
-        : null,
-      disclosure(
-        doc,
-        "patch-details",
-        `patch:${file.path}`,
-        "Patch",
-        untrusted(doc, file.patch, "workspace diff"),
-      ),
-    );
-  });
+  const files = (diff?.files ?? []).map((file) =>
+    patchFile(doc, file, diff?.digest),
+  );
 
   const blocker = patchExportBlocker(state);
   const canExport = !blocker;
@@ -1602,75 +1538,81 @@ export function renderShell(
           { class: "main", "data-scroll-key": "team-main" },
           renderTeamChatPane(doc, state.teamChat),
         )
-      : state.page === "settings" && state.assistant
-        ? renderSettings(
+      : state.page === "sample"
+        ? renderSample(
             doc,
-            state.assistant,
-            state.settingsError,
-            () => state.onPage?.("extensions"),
-            () => state.onRefresh?.(),
-            state.describe
-              ? {
-                  checks: state.describe.checks?.length ?? 0,
-                  readiness: state.describe.verification_readiness,
-                }
-              : undefined,
+            () => state.onPage?.("tasks"),
+            () => state.onPage?.("chat"),
           )
-        : state.page === "extensions"
-          ? renderExtensions(doc, state.extensions)
-          : isChat && state.assistant
-            ? renderAssistant(doc, state.assistant)
-            : h(
-                doc,
-                "main",
-                {
-                  class: "main",
-                  "data-scroll-key": `main:${task?.task_id ?? ""}`,
-                },
-                h(
+        : state.page === "settings" && state.assistant
+          ? renderSettings(
+              doc,
+              state.assistant,
+              state.settingsError,
+              () => state.onPage?.("extensions"),
+              () => state.onRefresh?.(),
+              state.describe
+                ? {
+                    checks: state.describe.checks?.length ?? 0,
+                    readiness: state.describe.verification_readiness,
+                  }
+                : undefined,
+            )
+          : state.page === "extensions"
+            ? renderExtensions(doc, state.extensions)
+            : isChat && state.assistant
+              ? renderAssistant(doc, state.assistant)
+              : h(
                   doc,
-                  "div",
-                  { class: "main-toolbar" },
-                  taskHeader(
-                    doc,
-                    task,
-                    state.verification,
-                    state.verificationError,
-                  ),
-                  refresh,
-                  navButton(
-                    state.inspectorOpen ? "Hide details" : "Task details",
-                    Boolean(state.inspectorOpen),
-                    () => state.onToggleInspector?.(),
-                    "details-toggle",
-                  ),
-                ),
-                approvalAndLifecycleCard(doc, state),
-                h(
-                  doc,
-                  "section",
+                  "main",
                   {
-                    class: "transcript",
-                    "data-scroll-key": `transcript:${task?.task_id ?? ""}`,
-                    role: "log",
-                    "aria-live": "polite",
+                    class: "main",
+                    "data-scroll-key": `main:${task?.task_id ?? ""}`,
                   },
-                  state.eventsError
-                    ? unavailable(doc, state.eventsError)
-                    : h(
-                        doc,
-                        "div",
-                        { class: "transcript-entries" },
-                        ...renderTranscript(
+                  h(
+                    doc,
+                    "div",
+                    { class: "main-toolbar" },
+                    taskHeader(
+                      doc,
+                      task,
+                      state.verification,
+                      state.verificationError,
+                    ),
+                    refresh,
+                    navButton(
+                      state.inspectorOpen ? "Hide details" : "Task details",
+                      Boolean(state.inspectorOpen),
+                      () => state.onToggleInspector?.(),
+                      "details-toggle",
+                    ),
+                  ),
+                  approvalAndLifecycleCard(doc, state),
+                  h(
+                    doc,
+                    "section",
+                    {
+                      class: "transcript",
+                      "data-scroll-key": `transcript:${task?.task_id ?? ""}`,
+                      role: "log",
+                      "aria-live": "polite",
+                    },
+                    state.eventsError
+                      ? unavailable(doc, state.eventsError)
+                      : h(
                           doc,
-                          state.transcript,
-                          state.events.length,
-                          state.eventsCapped,
+                          "div",
+                          { class: "transcript-entries" },
+                          ...renderTranscript(
+                            doc,
+                            state.transcript,
+                            state.events.length,
+                            state.eventsCapped,
+                          ),
                         ),
-                      ),
-                ),
-                promptComposer(doc, state),
-              );
+                  ),
+                  promptComposer(doc, state),
+                );
 
   const inspector = h(
     doc,
@@ -1722,7 +1664,7 @@ export function renderShell(
     doc,
     "div",
     {
-      class: `app-shell${!state.error ? " clean-chrome" : ""}${isChat || state.page === "extensions" || state.page === "settings" || state.teamChat?.open || !state.inspectorOpen ? " inspector-hidden" : ""}`,
+      class: `app-shell${!state.error ? " clean-chrome" : ""}${isChat || state.page === "sample" || state.page === "extensions" || state.page === "settings" || state.teamChat?.open || !state.inspectorOpen ? " inspector-hidden" : ""}`,
     },
     masthead,
     sidebar,
@@ -1731,7 +1673,7 @@ export function renderShell(
       "div",
       { class: "workspace-panels", "data-scroll-key": "workspace" },
       main,
-      inspector,
+      state.page === "sample" ? null : inspector,
     ),
     footer,
   );

@@ -29,6 +29,7 @@ export type AssistantViewState = {
   onNew?: () => void;
   onSelect?: (id: string) => void;
   onTask?: (text: string) => void;
+  onSample?: () => void;
 };
 
 function action(
@@ -254,11 +255,20 @@ export function renderAssistant(
               h(
                 doc,
                 "div",
-                { class: "orbit-mark", "aria-hidden": "true" },
-                "✳",
+                {
+                  class: "intro-slot",
+                  "data-welcome-mark": "",
+                  "aria-hidden": "true",
+                },
+                h(doc, "div", { class: "orbit-mark" }),
               ),
               h(doc, "p", { class: "eyebrow" }, "MARS  /  ASSISTANT"),
-              h(doc, "h1", {}, "Where should we start?"),
+              h(
+                doc,
+                "h1",
+                { id: "welcome-heading", tabindex: "-1" },
+                "Where should we start?",
+              ),
               h(
                 doc,
                 "p",
@@ -293,6 +303,12 @@ export function renderAssistant(
                     "An agent edits your project with the approvals you grant, runs your checks, and hands back a patch.",
                   ),
                   startTaskAction("start-task-welcome"),
+                  action(
+                    doc,
+                    "Explore sample run",
+                    "sample-link",
+                    state.onSample,
+                  ),
                 ),
               ),
             ),
