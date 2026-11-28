@@ -7,6 +7,7 @@ import type {
 } from "@mars/team-chat";
 import { type ProjectionEvent, projectTranscript } from "@mars/ui-core";
 import type { AssistantApi } from "../shared/assistant";
+import type { IdeApi } from "../shared/ide";
 import type { BridgeError, BridgeResult, ShellBridge } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
 import {
@@ -17,6 +18,7 @@ import {
 import type { AssistantViewState } from "./assistant-view";
 import type { ShellDocument, ShellElement } from "./dom";
 import type { ExtensionState, ExtensionsApi } from "./extensions-view";
+import { createIdeController } from "./ide-controller";
 import type { TeamChatViewState } from "./team-chat-view";
 import { sha256Hex, verifyArtifact } from "./verify";
 import {
@@ -145,7 +147,9 @@ export function createController(
   extensions?: ExtensionsApi,
   scheduleRefresh?: (tick: () => void, delay: number) => () => void,
   patchHandoff?: PatchHandoffApi,
+  ideApi?: IdeApi,
 ) {
+  const ide = createIdeController(doc, ideApi);
   let extensionState: ExtensionState = {
     items: [],
     busy: false,
@@ -291,6 +295,7 @@ export function createController(
     state = {
       ...state,
       page,
+      renderIde: () => ide.element,
       settingsError,
       inspectorOpen,
       onToggleInspector: () => {
@@ -307,6 +312,7 @@ export function createController(
         closeTeamChat();
         if (next === "extensions") void refreshExtensions();
         if (next === "settings") void refreshSetup();
+        if (next === "ide") void ide.load();
         render();
         if (next === "extensions") libraryScroller()?.focus();
       },
@@ -2067,6 +2073,7 @@ export function createController(
 
   const load = (background = false) => {
     if (disposed) return Promise.resolve();
+    if (!background && page === "ide") void ide.load();
     cancelRefresh?.();
     cancelRefresh = undefined;
     if (!background) loadRequested = true;
@@ -2101,6 +2108,7 @@ export function createController(
     else void refreshExtensions();
   });
   const dispose = () => {
+    ide.dispose();
     unsubscribeLibrary?.();
     disposed = true;
     loadRequested = false;

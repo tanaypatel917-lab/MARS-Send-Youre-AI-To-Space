@@ -1,4 +1,5 @@
 import type { AssistantApi } from "../shared/assistant";
+import type { IdeApi } from "../shared/ide";
 import type { ShellBridge } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
@@ -10,6 +11,7 @@ type ShellGlobal = {
   marsWorkbench?: ShellBridge;
   marsTeamChat?: TeamChatBridgeApi;
   marsAssistant?: AssistantApi;
+  marsIde?: IdeApi;
   marsExtensions?: ExtensionsApi;
   marsPatchHandoff?: PatchHandoffApi;
   document?: ShellDocument;
@@ -35,6 +37,7 @@ export function startShell(shell: ShellGlobal) {
       return () => clearTimeout(timer);
     },
     shell.marsPatchHandoff,
+    shell.marsIde,
   );
   shell.addEventListener("pagehide", controller.dispose, { once: true });
   shell.marsAssistant?.onWorkbenchChanged?.(() => void controller.load());

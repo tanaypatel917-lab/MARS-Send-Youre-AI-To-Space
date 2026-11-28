@@ -3,6 +3,7 @@ import {
   ASSISTANT_CHANNEL,
   ASSISTANT_SETUP_CHANNEL,
 } from "../shared/assistant";
+import { IDE_CHANNEL } from "../shared/ide";
 import { BRIDGE_CHANNEL, bridgeFailure } from "../shared/methods";
 import {
   PATCH_HANDOFF_CHANNEL,
@@ -11,6 +12,7 @@ import {
 import { TEAM_CHAT_CHANNEL } from "../shared/team-chat";
 import type { createAssistant } from "./assistant";
 import type { Bridge } from "./bridge";
+import type { createIde } from "./ide";
 import { RendererExportParamsSchema } from "./protocol";
 import type { TeamChatBridge } from "./team-chat-bridge";
 
@@ -52,6 +54,18 @@ function trustedSender(event: IpcEventLike, policy: SenderPolicy): boolean {
   } catch {
     return false;
   }
+}
+
+export function registerIdeBridge(
+  ipcMain: IpcMainLike,
+  ide: ReturnType<typeof createIde>,
+  options: SenderPolicy,
+): void {
+  ipcMain.handle(IDE_CHANNEL, async (event, payload) => {
+    if (!trustedSender(event, options))
+      return { ok: false, error: "IDE request refused." };
+    return ide.call(payload);
+  });
 }
 
 export function registerAssistantBridge(

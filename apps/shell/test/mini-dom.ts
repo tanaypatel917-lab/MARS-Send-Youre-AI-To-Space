@@ -122,9 +122,9 @@ export class MiniElement implements ShellElement {
       listener({ target: this });
   }
 
-  dispatch(type: string): void {
+  dispatch(type: string, detail: Record<string, unknown> = {}): void {
     for (const listener of this.listeners.get(type) ?? [])
-      listener({ target: this, preventDefault: () => {} });
+      listener({ ...detail, target: this, preventDefault: () => {} });
   }
 }
 
