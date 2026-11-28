@@ -29,6 +29,7 @@ import type {
   Scope,
   Task,
   VerificationCheckLogs,
+  WorkbenchInspectFields,
   WorkspaceRef,
 } from "@mars/contracts";
 import {
@@ -93,6 +94,7 @@ import {
   type FrozenCollaboration,
   type WorkbenchCollaboration,
 } from "./collaboration-context";
+import { redactMemoryForDisplay } from "./context-map";
 import {
   type FrozenInstructions,
   freezeInstructions,
@@ -3006,8 +3008,106 @@ export async function createWorkbenchHost(
             ? null
             : usage.cost_usd + event.usage.cost_usd;
       }
+      // A display-only projection: never expose launch capabilities, tokens, cwd,
+      // or mutable memory authority to a renderer. Each source can fail alone.
+      const contextMap: NonNullable<
+        z.infer<typeof WorkbenchInspectFields.context_map>
+      > = {
+        memory: null,
+        graph: {
+          state: "unavailable",
+          revision: null,
+          nodes: [],
+          edges: [],
+          truncated: false,
+        },
+      };
+      if (launch?.approvals.read) {
+        const patterns = await privatePatterns(context, taskId);
+        const publicText = (text: string) =>
+          redact(text, [
+            ...patterns,
+            ...patterns.map((pattern) => JSON.stringify(pattern).slice(1, -1)),
+          ]);
+        const memoryText = launch.memory
+          ? redactMemoryForDisplay(launch.memory.text, publicText)
+          : null;
+        if (launch.memory && memoryText !== null)
+          contextMap.memory = {
+            revision: launch.memory.revision,
+            text: memoryText,
+            omitted_entries: launch.memory.omitted_entries,
+          };
+        if (options.knowledgeGraph) {
+          try {
+            const workspace = await options.workspace.reopen(context, taskId);
+            if (workspace.workspace_id !== launch.workspace.workspace_id)
+              throw new WorkbenchError("conflict");
+            const found = await options.knowledgeGraph.lookup(
+              graphBinding(
+                context,
+                taskId,
+                launch.cwd,
+                workspace,
+                launch.approvals,
+              ),
+            );
+            if (found.status !== "ready") contextMap.graph.state = found.status;
+            if (found.status === "ready") {
+              const graph = found.artifact;
+              const current = await options.workspace.reopen(context, taskId);
+              if (
+                graph.workspace.workspace_id !== current.workspace_id ||
+                graph.workspace.revision !== current.revision
+              ) {
+                contextMap.graph.state = "stale";
+                contextMap.graph.revision = publicText(
+                  graph.workspace.revision,
+                );
+                throw new WorkbenchError("conflict");
+              }
+              const nodes = graph.nodes.slice(0, 180);
+              // Opaque display ids avoid leaking private paths or collapsing
+              // distinct identities when sensitive labels are redacted.
+              const ids = new Map(
+                nodes.map((node, index) => [node.id, `node-${index}`]),
+              );
+              const edges = graph.edges.filter(
+                (edge) => ids.has(edge.source) && ids.has(edge.target),
+              );
+              contextMap.graph = {
+                state: "ready",
+                revision: publicText(graph.workspace.revision),
+                nodes: nodes.map(({ id, label, kind, source_file }) => ({
+                  id: ids.get(id) ?? "",
+                  label: publicText(label),
+                  kind,
+                  source_file:
+                    source_file === null ? null : publicText(source_file),
+                })),
+                edges: edges
+                  .slice(0, 360)
+                  .map(({ source, target, relation, confidence }) => ({
+                    source: ids.get(source) ?? "",
+                    target: ids.get(target) ?? "",
+                    relation: publicText(relation),
+                    confidence,
+                  })),
+                truncated:
+                  nodes.length < graph.nodes.length ||
+                  edges.length > 360 ||
+                  edges.length < graph.edges.length,
+              };
+            } else if (found.status === "stale")
+              contextMap.graph.revision = publicText(found.built_for);
+          } catch {
+            // Missing/stale derived data must not make task inspection fail.
+          }
+        }
+      }
       return {
         ...task,
+        context_map: contextMap,
         model_tier: classification?.tier ?? null,
         usage_totals: usage,
         pinned: (launch?.instructions?.file_metadata ?? []).map((file) => ({

@@ -47,6 +47,40 @@ describe("MarsClient", () => {
     expect(await kind(client.list())).toBe("disconnected");
   });
 
+  test("inspect accepts bounded context projections but returns only the strict Task", async () => {
+    const { client, server } = await connected();
+    const task = makeTask();
+    for (const context_map of [
+      undefined,
+      null,
+      {
+        memory: { revision: 1, text: "[]", omitted_entries: 0 },
+        graph: {
+          state: "ready",
+          revision: "r1",
+          nodes: [
+            {
+              id: "node-0",
+              label: "src/a.ts",
+              kind: "file",
+              source_file: "src/a.ts",
+            },
+          ],
+          edges: [],
+          truncated: false,
+        },
+      },
+    ]) {
+      server.on("tasks.inspect", () => ({ ...task, context_map }));
+      expect(await client.inspect(task.task_id)).toEqual(task);
+    }
+    server.on("tasks.inspect", () => ({
+      ...task,
+      context_map: { graph: { state: "forged" } },
+    }));
+    expect(await kind(client.inspect(task.task_id))).toBe("protocol");
+  });
+
   test("rejects malformed describe results", async () => {
     const server = new FakeServer();
     server.on("workbench.describe", () => ({

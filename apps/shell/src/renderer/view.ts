@@ -19,6 +19,7 @@ import type { PatchHandoffResult } from "../shared/patch-handoff";
 import { type AssistantViewState, renderAssistant } from "./assistant-view";
 import { disclosure, h, type ShellDocument, type ShellElement } from "./dom";
 import { type ExtensionState, renderExtensions } from "./extensions-view";
+import { type KnowledgeViewState, renderKnowledge } from "./knowledge-view";
 import { renderSettings } from "./settings-view";
 import { STATUS_LABEL, VERIFICATION_LABEL } from "./strings";
 import { renderTeamChatPane, type TeamChatViewState } from "./team-chat-view";
@@ -76,8 +77,14 @@ export type ExportViewState = {
   handoff?: PatchHandoffResult;
 };
 
-export type WorkspacePage = "chat" | "tasks" | "extensions" | "settings";
+export type WorkspacePage =
+  | "chat"
+  | "tasks"
+  | "knowledge"
+  | "extensions"
+  | "settings";
 export type ShellState = {
+  knowledge?: KnowledgeViewState;
   page?: WorkspacePage;
   settingsError?: string | undefined;
   assistant?: AssistantViewState;
@@ -105,6 +112,7 @@ export type ShellState = {
   patchExport?: ExportViewState;
   teamChat?: TeamChatViewState;
   onSelect?: (taskId: string) => void;
+  onInspectContext?: (taskId: string) => void;
   onRefresh?: () => void;
   onOpenTeamChat?: () => void;
   onComposerChange?: (patch: Partial<ComposerState>) => void;
@@ -1535,6 +1543,7 @@ export function renderShell(
     ),
     state.assistant ? destination("chat", "Chat") : null,
     destination("tasks", "Tasks"),
+    destination("knowledge", "Knowledge"),
     state.assistant ? destination("extensions", "Extensions") : null,
     state.assistant ? destination("settings", "Settings") : null,
     h(
@@ -1616,61 +1625,63 @@ export function renderShell(
                 }
               : undefined,
           )
-        : state.page === "extensions"
-          ? renderExtensions(doc, state.extensions)
-          : isChat && state.assistant
-            ? renderAssistant(doc, state.assistant)
-            : h(
-                doc,
-                "main",
-                {
-                  class: "main",
-                  "data-scroll-key": `main:${task?.task_id ?? ""}`,
-                },
-                h(
+        : state.page === "knowledge"
+          ? renderKnowledge(doc, state)
+          : state.page === "extensions"
+            ? renderExtensions(doc, state.extensions)
+            : isChat && state.assistant
+              ? renderAssistant(doc, state.assistant)
+              : h(
                   doc,
-                  "div",
-                  { class: "main-toolbar" },
-                  taskHeader(
-                    doc,
-                    task,
-                    state.verification,
-                    state.verificationError,
-                  ),
-                  refresh,
-                  navButton(
-                    state.inspectorOpen ? "Hide details" : "Task details",
-                    Boolean(state.inspectorOpen),
-                    () => state.onToggleInspector?.(),
-                    "details-toggle",
-                  ),
-                ),
-                approvalAndLifecycleCard(doc, state),
-                h(
-                  doc,
-                  "section",
+                  "main",
                   {
-                    class: "transcript",
-                    "data-scroll-key": `transcript:${task?.task_id ?? ""}`,
-                    role: "log",
-                    "aria-live": "polite",
+                    class: "main",
+                    "data-scroll-key": `main:${task?.task_id ?? ""}`,
                   },
-                  state.eventsError
-                    ? unavailable(doc, state.eventsError)
-                    : h(
-                        doc,
-                        "div",
-                        { class: "transcript-entries" },
-                        ...renderTranscript(
+                  h(
+                    doc,
+                    "div",
+                    { class: "main-toolbar" },
+                    taskHeader(
+                      doc,
+                      task,
+                      state.verification,
+                      state.verificationError,
+                    ),
+                    refresh,
+                    navButton(
+                      state.inspectorOpen ? "Hide details" : "Task details",
+                      Boolean(state.inspectorOpen),
+                      () => state.onToggleInspector?.(),
+                      "details-toggle",
+                    ),
+                  ),
+                  approvalAndLifecycleCard(doc, state),
+                  h(
+                    doc,
+                    "section",
+                    {
+                      class: "transcript",
+                      "data-scroll-key": `transcript:${task?.task_id ?? ""}`,
+                      role: "log",
+                      "aria-live": "polite",
+                    },
+                    state.eventsError
+                      ? unavailable(doc, state.eventsError)
+                      : h(
                           doc,
-                          state.transcript,
-                          state.events.length,
-                          state.eventsCapped,
+                          "div",
+                          { class: "transcript-entries" },
+                          ...renderTranscript(
+                            doc,
+                            state.transcript,
+                            state.events.length,
+                            state.eventsCapped,
+                          ),
                         ),
-                      ),
-                ),
-                promptComposer(doc, state),
-              );
+                  ),
+                  promptComposer(doc, state),
+                );
 
   const inspector = h(
     doc,
@@ -1722,7 +1733,7 @@ export function renderShell(
     doc,
     "div",
     {
-      class: `app-shell${!state.error ? " clean-chrome" : ""}${isChat || state.page === "extensions" || state.page === "settings" || state.teamChat?.open || !state.inspectorOpen ? " inspector-hidden" : ""}`,
+      class: `app-shell${!state.error ? " clean-chrome" : ""}${isChat || state.page === "knowledge" || state.page === "extensions" || state.page === "settings" || state.teamChat?.open || !state.inspectorOpen ? " inspector-hidden" : ""}`,
     },
     masthead,
     sidebar,

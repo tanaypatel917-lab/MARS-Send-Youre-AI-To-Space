@@ -72,6 +72,52 @@ export const WorkbenchDescribeFields = {
   checks: z.array(HostCheckSummarySchema).max(64).optional(),
 };
 export const WorkbenchInspectFields = {
+  /** Bounded, read-only launch provenance and revision-fenced code relationships. */
+  context_map: z
+    .object({
+      memory: z
+        .object({
+          revision: count,
+          text: z.string().max(16_384),
+          omitted_entries: count,
+        })
+        .strict()
+        .nullable(),
+      graph: z
+        .object({
+          state: z.enum(["ready", "not_built", "stale", "unavailable"]),
+          revision: z.string().max(1024).nullable(),
+          nodes: z
+            .array(
+              z
+                .object({
+                  id: z.string().max(512),
+                  label: z.string().max(512),
+                  kind: z.enum(["file", "symbol", "other"]),
+                  source_file: z.string().max(1024).nullable(),
+                })
+                .strict(),
+            )
+            .max(180),
+          edges: z
+            .array(
+              z
+                .object({
+                  source: z.string().max(512),
+                  target: z.string().max(512),
+                  relation: z.string().max(64),
+                  confidence: z.enum(["EXTRACTED", "INFERRED", "AMBIGUOUS"]),
+                })
+                .strict(),
+            )
+            .max(360),
+          truncated: z.boolean(),
+        })
+        .strict(),
+    })
+    .strict()
+    .nullable()
+    .optional(),
   model_tier: z.enum(["free", "paid", "local"]).nullable().optional(),
   usage_totals: WorkbenchUsageSchema.optional(),
   pinned: z
