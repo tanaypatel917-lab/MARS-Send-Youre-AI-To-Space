@@ -649,7 +649,7 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "newly created task in UI",
       );
 
-      // 6. Embedded Team Chat pane: open, send XSS payload, confirm literal text rendering
+      // 6. The real desktop must not substitute sample Team Chat activity.
       await cdp.evaluate(`(() => {
         document.querySelector('[data-action="toggle-team-chat"]').click();
       })()`);
@@ -660,22 +660,23 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "Team Chat composer",
       );
 
-      await cdp.evaluate(`(() => {
-        const area = document.querySelector('[data-panel="team-chat"] textarea');
-        area.value = "Shipping from Xvfb <script>xss()</script>";
-        area.dispatchEvent(new Event("input", { bubbles: true }));
-        const send = [...document.querySelectorAll('[data-panel="team-chat"] button')].find(
-          (btn) => btn.textContent === "Send message",
-        );
-        if (!send) throw new Error("Send message button missing");
-        send.click();
+      const teamState = await cdp.evaluate(`(() => {
+        const pane = document.querySelector('[data-panel="team-chat"]');
+        return {
+          disconnected: pane.textContent.includes('Not connected'),
+          empty: pane.textContent.includes('No conversations yet') && pane.textContent.includes('No agents yet'),
+          messages: pane.querySelectorAll('[data-message-id]').length,
+          sendDisabled: pane.querySelector('.team-send-btn').disabled,
+          quoteStyle: getComputedStyle(pane.querySelector('.reference-picker')).position,
+        };
       })()`);
-
-      await waitForCondition(
-        cdp,
-        "document.body.textContent.includes('Shipping from Xvfb <script>xss()</script>')",
-        "Team Chat message rendered as literal text",
-      );
+      expect(teamState).toEqual({
+        disconnected: true,
+        empty: true,
+        messages: 0,
+        sendDisabled: true,
+        quoteStyle: "absolute",
+      });
 
       const finalScriptCount = await cdp.evaluate<number>(
         "document.querySelectorAll('script').length",

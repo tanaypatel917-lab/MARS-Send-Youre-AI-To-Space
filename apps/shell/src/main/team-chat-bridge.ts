@@ -74,11 +74,40 @@ export interface TeamChatBridge {
 export interface TeamChatBridgeOptions {
   service?: TeamService;
   viewer?: string;
+  /** Desktop startup must not silently substitute the sample team's activity. */
+  disconnected?: boolean;
 }
 
 export function createTeamChatBridge(
   options: TeamChatBridgeOptions = {},
 ): TeamChatBridge {
+  if (options.disconnected) {
+    return {
+      async call(method, params): Promise<TeamResult<unknown>> {
+        if (!isTeamChatMethod(method)) return fail("forbidden");
+        if (!TeamChatParamSchemas[method].safeParse(params ?? {}).success)
+          return fail("invalid");
+        if (method !== "team.state") return fail("unavailable");
+        return {
+          ok: true,
+          value: {
+            label: "SERVICE",
+            connected: false,
+            viewer: "",
+            users: [],
+            conversations: [],
+            mention_index: { repos: [] },
+            capabilities: {
+              reactions: false,
+              search: false,
+              realtime: false,
+              references: false,
+            },
+          } satisfies TeamChatBootstrapState,
+        };
+      },
+    };
+  }
   const service: TeamService = options.service ?? new FixtureTeamService();
   const label = service.label;
   const capabilities = service.capabilities;

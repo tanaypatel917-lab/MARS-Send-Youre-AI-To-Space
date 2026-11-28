@@ -2,7 +2,9 @@ import type { ArtifactRef, EventEnvelope, Task } from "@mars/contracts";
 import type {
   MessageView,
   ReactionEmoji,
+  ReferenceInput,
   ReferencePreview,
+  ReplyContext,
   TeamResult,
 } from "@mars/team-chat";
 import { type ProjectionEvent, projectTranscript } from "@mars/ui-core";
@@ -17,6 +19,7 @@ import {
 import type { AssistantViewState } from "./assistant-view";
 import type { ShellDocument, ShellElement } from "./dom";
 import type { ExtensionState, ExtensionsApi } from "./extensions-view";
+import { teamAgentsFromContext } from "./reference-composer";
 import type { TeamChatViewState } from "./team-chat-view";
 import { sha256Hex, verifyArtifact } from "./verify";
 import {
@@ -247,7 +250,25 @@ export function createController(
     searchQuery: "",
     resolvedRefs: {},
   };
-  const teamDrafts = new Map<string, { text: string }>();
+  const teamDrafts = new Map<
+    string,
+    { text: string; references: ReferenceInput[]; reply: ReplyContext | null }
+  >();
+  const saveTeamDraft = (
+    text: string,
+    references: ReferenceInput[],
+    reply: ReplyContext | null,
+  ) => {
+    if (text || references.length || reply)
+      teamDrafts.set(teamKey(), { text, references, reply });
+    else teamDrafts.delete(teamKey());
+    teamState = {
+      ...teamState,
+      draft: text,
+      draftReferences: references,
+      draftReply: reply,
+    };
+  };
   const teamKey = (
     viewer = teamState.viewer,
     id = teamState.activeConversationId,
@@ -385,18 +406,39 @@ export function createController(
       patchExport,
       teamChat: {
         ...teamState,
+        agents: teamAgentsFromContext(state.selectedTask),
         onClose: () => {
           closeTeamChat();
           render();
         },
         onSelectConversation: (conversationId) =>
           void openTeamConversation(conversationId),
-        onDraftChange: (text) => {
-          if (text) teamDrafts.set(teamKey(), { text });
-          else teamDrafts.delete(teamKey());
-          teamState = { ...teamState, draft: text };
+        onDraftChange: (text, references = teamState.draftReferences ?? []) => {
+          saveTeamDraft(text, references, teamState.draftReply ?? null);
         },
-        onSend: (text) => void sendTeamMessage(text),
+        onSend: (text, references) => void sendTeamMessage(text, references),
+        onReply: (message) => {
+          if (
+            message &&
+            message.conversation_id !== teamState.activeConversationId
+          )
+            return;
+          saveTeamDraft(
+            teamState.draft,
+            teamState.draftReferences ?? [],
+            message
+              ? {
+                  message_id: message.message_id,
+                  author_name: message.author_name,
+                  excerpt: message.body.slice(0, 180),
+                }
+              : null,
+          );
+          render();
+          Array.from(root.querySelectorAll("[data-focus-key]"))
+            .find((el) => el.getAttribute("data-focus-key") === "team-composer")
+            ?.focus();
+        },
         onTogglePin: (conversationId, pinned) =>
           void toggleTeamPin(conversationId, pinned),
         onToggleReaction: (messageId, emoji, on) =>
@@ -880,6 +922,8 @@ export function createController(
         viewer: res.value.viewer,
         users: res.value.users,
         conversations: res.value.conversations,
+        mentionIndex: res.value.mention_index,
+        connected: res.value.connected !== false,
       };
       delete nextTeamState.error;
       if (
@@ -893,6 +937,11 @@ export function createController(
         nextTeamState.searchQuery = "";
         nextTeamState.draft =
           teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.text ?? "";
+        nextTeamState.draftReferences =
+          teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.references ??
+          [];
+        nextTeamState.draftReply =
+          teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.reply ?? null;
         nextTeamState.resolvedRefs = {};
       }
       if (nextConvId) nextTeamState.activeConversationId = nextConvId;
@@ -928,6 +977,12 @@ export function createController(
             draft:
               teamDrafts.get(teamKey(teamState.viewer, conversationId))?.text ??
               "",
+            draftReferences:
+              teamDrafts.get(teamKey(teamState.viewer, conversationId))
+                ?.references ?? [],
+            draftReply:
+              teamDrafts.get(teamKey(teamState.viewer, conversationId))
+                ?.reply ?? null,
           }
         : {}),
     };
@@ -1069,7 +1124,10 @@ export function createController(
     }
   };
 
-  const sendTeamMessage = async (body: string) => {
+  const sendTeamMessage = async (
+    body: string,
+    references: ReferenceInput[] = [],
+  ) => {
     if (!teamChat || !teamState.activeConversationId) return;
     const convId = teamState.activeConversationId;
     const key = teamKey();
@@ -1095,8 +1153,8 @@ export function createController(
           conversation_id: convId,
           body,
           client_message_id: `shell-msg-${clientIdPrefix}-${clientSeq++}`,
-          reply_to: null,
-          references: [],
+          reply_to: teamState.draftReply?.message_id ?? null,
+          references,
         },
       });
       if (!res.ok) {
@@ -1108,7 +1166,12 @@ export function createController(
       if (context !== teamContext && teamKey() === key) return;
       if (teamDrafts.get(key) === draft) teamDrafts.delete(key);
       if (context !== teamContext) return;
-      const sent = { ...teamState, draft: teamDrafts.get(key)?.text ?? "" };
+      const sent = {
+        ...teamState,
+        draft: teamDrafts.get(key)?.text ?? "",
+        draftReferences: teamDrafts.get(key)?.references ?? [],
+        draftReply: teamDrafts.get(key)?.reply ?? null,
+      };
       delete sent.notice;
       teamState = sent;
       await openTeamConversation(convId, { preserveHistory: true });
@@ -1279,7 +1342,13 @@ export function createController(
       viewer: res.value.viewer,
       users: res.value.users,
       conversations: res.value.conversations,
+      mentionIndex: res.value.mention_index,
+      connected: res.value.connected !== false,
       draft: teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.text ?? "",
+      draftReferences:
+        teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.references ?? [],
+      draftReply:
+        teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.reply ?? null,
       searchQuery: "",
       resolvedRefs: {},
     };
