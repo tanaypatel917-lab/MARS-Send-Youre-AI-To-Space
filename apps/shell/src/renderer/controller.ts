@@ -256,6 +256,23 @@ export function createController(
   let state: ShellState = { tasks: [], events: [], artifacts: [] };
   let teamContext = 0;
   let searchVersion = 0;
+  const homeProgressVisible = () =>
+    Boolean(assistant) &&
+    page === "chat" &&
+    !teamState.open &&
+    !assistantState.loading &&
+    !assistantState.sessions.find((chat) => chat.id === assistantState.activeId)
+      ?.messages.length &&
+    assistantState.pending?.id !== assistantState.activeId;
+  const scheduleNextRefresh = () => {
+    cancelRefresh?.();
+    cancelRefresh = undefined;
+    if (
+      !disposed &&
+      (state.selectedTask?.status === "running" || homeProgressVisible())
+    )
+      cancelRefresh = scheduleRefresh?.(() => void load(true), refreshDelay);
+  };
   const closeTeamChat = () => {
     teamContext++;
     teamState = { ...teamState, open: false };
@@ -523,6 +540,9 @@ export function createController(
       const position = scroll.get(pane.getAttribute("data-scroll-key"));
       if (position) [pane.scrollLeft, pane.scrollTop] = position;
     }
+    // Navigation/new-conversation can reveal the overview after a completed
+    // task stopped polling. Keep one timer, without waiting for a manual load.
+    if (!loadPromise) scheduleNextRefresh();
     if (!focusKey || !focusAttr) return;
     const targets = Array.from(root.querySelectorAll(`[${focusAttr}]`));
     const keyed = (key: string) =>
@@ -1841,12 +1861,28 @@ export function createController(
     return payloads;
   };
 
+  const openTask = (taskId: string) => {
+    page = "tasks";
+    selectTask(taskId);
+    closeTeamChat();
+    void load();
+  };
+
   const loadOnce = async (background: boolean) => {
     try {
       const described = await value(bridge["workbench.describe"]({}));
       const tasks = await value(bridge["tasks.list"]({}));
       if (!background) await loadTeamBootstrap();
       if (disposed || loadRequested) return;
+      if (background && homeProgressVisible()) {
+        // The overview needs only authoritative counts and connectivity, not
+        // every selected task's transcript, artifacts, and verification data.
+        state = { ...state, describe: described, tasks, onSelect: openTask };
+        delete state.error;
+        refreshDelay = TASK_REFRESH_MS;
+        render();
+        return;
+      }
       const selected =
         tasks.find((task) => task.task_id === selectedId) ?? tasks[0];
       selectTask(selected?.task_id);
@@ -1857,11 +1893,13 @@ export function createController(
       )
         patchExport = { busy: false };
       if (!selected) {
+        refreshDelay = TASK_REFRESH_MS;
         state = {
           describe: described,
           tasks,
           events: [],
           artifacts: [],
+          onSelect: openTask,
           onRefresh: () => void load(),
         };
         render();
@@ -2029,12 +2067,7 @@ export function createController(
         eventsCapped,
         transcript,
         artifacts,
-        onSelect: (taskId) => {
-          page = "tasks";
-          selectTask(taskId);
-          closeTeamChat();
-          void load();
-        },
+        onSelect: openTask,
         onRefresh: () => void load(),
       };
       if (verification.ok) nextState.verification = verification.value;
@@ -2057,6 +2090,16 @@ export function createController(
       if (background) {
         // Keep the last task and editable controls usable during a transient outage.
         refreshDelay = Math.min(MAX_REFRESH_MS, refreshDelay * 2);
+        if (homeProgressVisible()) {
+          state = {
+            ...state,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Workbench is unavailable.",
+          };
+          render();
+        }
         return;
       }
       displayError(
@@ -2081,11 +2124,7 @@ export function createController(
         loadPromise = undefined;
         if (disposed) return;
         if (loadRequested) void load();
-        else if (state.selectedTask?.status === "running")
-          cancelRefresh = scheduleRefresh?.(
-            () => void load(true),
-            refreshDelay,
-          );
+        else scheduleNextRefresh();
       });
     }
     return loadPromise;

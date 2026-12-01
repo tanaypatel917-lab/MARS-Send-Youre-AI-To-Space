@@ -67,6 +67,7 @@ const TAGS = new Set([
   "legend",
   "li",
   "main",
+  "meter",
   "nav",
   "ol",
   "option",

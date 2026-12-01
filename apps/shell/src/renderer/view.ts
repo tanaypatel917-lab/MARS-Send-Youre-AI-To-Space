@@ -19,6 +19,7 @@ import type { PatchHandoffResult } from "../shared/patch-handoff";
 import { type AssistantViewState, renderAssistant } from "./assistant-view";
 import { disclosure, h, type ShellDocument, type ShellElement } from "./dom";
 import { type ExtensionState, renderExtensions } from "./extensions-view";
+import { renderProjectProgress } from "./project-progress-view";
 import { renderSettings } from "./settings-view";
 import { STATUS_LABEL, VERIFICATION_LABEL } from "./strings";
 import { renderTeamChatPane, type TeamChatViewState } from "./team-chat-view";
@@ -1619,7 +1620,18 @@ export function renderShell(
         : state.page === "extensions"
           ? renderExtensions(doc, state.extensions)
           : isChat && state.assistant
-            ? renderAssistant(doc, state.assistant)
+            ? renderAssistant(
+                doc,
+                state.assistant,
+                renderProjectProgress(doc, {
+                  tasks: state.tasks,
+                  workspaceLabel: state.describe?.workspaceLabel,
+                  available: Boolean(state.describe) && !state.error,
+                  onOpenTasks: state.onPage
+                    ? () => state.onPage?.("tasks")
+                    : undefined,
+                }),
+              )
             : h(
                 doc,
                 "main",
@@ -1702,7 +1714,7 @@ export function renderShell(
       doc,
       "span",
       {},
-      state.describe ? "Workbench online" : "Workbench offline",
+      state.describe && !state.error ? "Workbench online" : "Workbench offline",
     ),
     h(doc, "span", {}, state.describe?.workspaceLabel ?? "No workspace"),
     h(doc, "span", {}, "loopback"),

@@ -45,6 +45,7 @@ function action(
 export function renderAssistant(
   doc: ShellDocument,
   state: AssistantViewState,
+  homeContent?: ShellElement,
 ): ShellElement {
   const validation =
     state.validation === "key" && !state.configured
@@ -220,6 +221,7 @@ export function renderAssistant(
     {
       class: `main assistant-main${empty ? " is-empty" : ""}`,
       "data-panel": "assistant",
+      "data-scroll-key": `assistant:${state.activeId}`,
     },
     h(
       doc,
@@ -241,6 +243,7 @@ export function renderAssistant(
       "section",
       {
         class: "assistant-scroll",
+        "data-scroll-key": `assistant-log:${state.activeId}`,
         role: "log",
         "aria-label": "Assistant conversation",
         "aria-live": "polite",
@@ -296,6 +299,7 @@ export function renderAssistant(
                 ),
               ),
             ),
+            ...(homeContent ? [homeContent] : []),
           ]
         : messages.map((message) =>
             h(
