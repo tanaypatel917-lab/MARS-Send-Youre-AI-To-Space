@@ -5,6 +5,7 @@ import type { FixtureData } from "../../scripts/fixture-workbench";
 import { createDesktopUI } from "../../src/renderer/desktop-ui";
 import type {
   AssistantApi,
+  AssistantDelta,
   AssistantRequest,
   AssistantSession,
 } from "../../src/shared/assistant";
@@ -48,6 +49,10 @@ const eventCursors: (string | undefined)[] = [];
 const starts: ParamsFor<"tasks.start">[] = [];
 
 const sent: AssistantRequest[] = [];
+let delta: ((value: AssistantDelta) => void) | undefined;
+let finishTurn: (() => void) | undefined;
+const streamedCard =
+  '<gen-ui name="DiffViewer" id="diff">\n{"file":"preview.ts","diff":"-before\\n+after"}\n</gen-ui>';
 let project = "first-project";
 let changed: (() => void) | undefined;
 let paidOutputRate = 15;
@@ -71,6 +76,12 @@ const result = () => ({
   canConfigure: true,
 });
 const assistant: AssistantApi = {
+  onDelta(listener) {
+    delta = listener;
+    return () => {
+      delta = undefined;
+    };
+  },
   onWorkbenchChanged(callback) {
     changed = callback;
   },
@@ -79,9 +90,35 @@ const assistant: AssistantApi = {
       sent.push(structuredClone(request));
       const chat = chats.find((c) => c.id === request.id);
       if (!chat) return { ok: false, error: "Conversation identity was lost" };
+      if (request.turnId) {
+        const turnId = request.turnId;
+        delta?.({ turnId: crypto.randomUUID(), text: "Wrong turn" });
+        delta?.({
+          turnId,
+          text: `Continued the existing conversation\n\n${streamedCard.split("\n")[0]}\n`,
+        });
+        await new Promise<void>((resolve) => {
+          finishTurn = resolve;
+        });
+      }
       chat.messages.push(
         { role: "user", content: request.text },
-        { role: "assistant", content: "Continued the existing conversation" },
+        {
+          role: "assistant",
+          content: `Continued the existing conversation\n\n${streamedCard}`,
+        },
+      );
+    } else if (request.action === "interact") {
+      sent.push(structuredClone(request));
+      const chat = chats.find((c) => c.id === request.id);
+      if (!chat) return { ok: false, error: "Conversation identity was lost" };
+      chat.messages.push(
+        {
+          role: "user",
+          content: "Accepted the preview",
+          interaction: request.interaction,
+        },
+        { role: "assistant", content: "Preview approval received" },
       );
     }
     return result();
@@ -171,6 +208,7 @@ declare global {
     marsUITest: {
       ready: Promise<void> | undefined;
       sent: AssistantRequest[];
+      finishTurn(): void;
       artifactCalls: typeof artifactCalls;
       eventCursors: typeof eventCursors;
       starts: typeof starts;
@@ -184,6 +222,10 @@ declare global {
 window.marsUITest = {
   ready: ui?.ready,
   sent,
+  finishTurn() {
+    finishTurn?.();
+    finishTurn = undefined;
+  },
   artifactCalls,
   eventCursors,
   starts,

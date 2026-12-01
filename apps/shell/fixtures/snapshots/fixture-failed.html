@@ -1,5 +1,5 @@
 <div id="app">
-  <div class="app-shell clean-chrome inspector-hidden">
+  <div class="app-shell next-shell clean-chrome inspector-hidden">
     <header class="masthead">
       <span aria-hidden="true" class="masthead-dots"></span>
       <span class="masthead-title">MARS</span>
@@ -9,13 +9,15 @@
       <div class="brand-row">
         <span aria-hidden="true" class="brand-orbit"></span>
         <h1 class="brand">MARS</h1>
-        <span class="brand-tag">YOUR IDEAS. IN ORBIT.</span>
+        <span class="brand-tag">Workspace</span>
       </div>
       <div class="workspace-switcher">
         <span class="workspace-label">WORKSPACE</span>
         <strong>fixture-repo (fixture)</strong>
       </div>
-      <button aria-pressed="true" class="nav-item selected" data-focus-key="nav-tasks" data-page="tasks" type="button">Tasks</button>
+      <button aria-pressed="false" class="nav-item" data-focus-key="nav-ide" data-page="ide" type="button">Editor</button>
+      <button aria-pressed="true" class="nav-item selected" data-focus-key="nav-tasks" data-page="tasks" type="button">Sessions</button>
+      <button aria-pressed="false" class="nav-item" data-focus-key="nav-knowledge" data-page="knowledge" type="button">Knowledge</button>
       <div class="sidebar-history" data-scroll-key="sidebar-history">
         <h2 class="sidebar-label">Agent sessions</h2>
         <section aria-label="running" class="session-group">
@@ -95,12 +97,18 @@
         </section>
       </div>
       <section class="team-chat sidebar-bottom">
-        <span class="sidebar-label">BETTER TOGETHER</span>
+        <span class="sidebar-label">COLLABORATE</span>
         <button aria-disabled="true" aria-pressed="false" class="team-chat-toggle" data-action="toggle-team-chat" data-focus-key="team-chat-toggle" disabled="" type="button">Team chat</button>
         <p class="muted">team chat unavailable</p>
       </section>
     </nav>
     <div class="workspace-panels" data-scroll-key="workspace">
+      <div aria-label="Current workspace view" class="workspace-tabs">
+        <span class="workspace-breadcrumb">fixture-repo (fixture)</span>
+        <span aria-hidden="true">/</span>
+        <strong>Sessions</strong>
+        <span class="workspace-connection">● Connected</span>
+      </div>
       <main class="main" data-scroll-key="main:fixture-failed">
         <div class="main-toolbar">
           <header class="task-header">

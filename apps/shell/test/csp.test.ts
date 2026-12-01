@@ -54,6 +54,15 @@ test("only exact same-origin assets resolve and preferences stay sandboxed", asy
     resolveAppAsset("mars-shell://app/shell.css", rendererDir)?.mediaType,
   ).toBe("text/css; charset=utf-8");
   expect(
+    resolveAppAsset("mars-shell://app/knowledge.css", rendererDir)?.mediaType,
+  ).toBe("text/css; charset=utf-8");
+  expect(
+    resolveAppAsset("mars-shell://app/team-chat.css", rendererDir),
+  ).toEqual({
+    file: `${rendererDir}/team-chat.css`,
+    mediaType: "text/css; charset=utf-8",
+  });
+  expect(
     resolveAppAsset("mars-shell://app/settings.html", rendererDir)?.mediaType,
   ).toBe("text/html; charset=utf-8");
   expect(
@@ -94,5 +103,6 @@ test("only exact same-origin assets resolve and preferences stay sandboxed", asy
     'url("./Inter-Variable.woff2")',
     'url("./CommitMono-Regular.woff2")',
     'url("./desktop-icons.svg")',
+    'url("./orbit.svg")',
   ]);
 });

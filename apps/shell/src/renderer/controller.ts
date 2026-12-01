@@ -1,23 +1,24 @@
 import type { ArtifactRef, EventEnvelope, Task } from "@mars/contracts";
-import type {
-  MessageView,
-  ReactionEmoji,
-  ReferencePreview,
-  TeamResult,
-} from "@mars/team-chat";
 import { type ProjectionEvent, projectTranscript } from "@mars/ui-core";
+import type { CardDraft } from "../gen-ui/components";
+import { StreamRenderer } from "../gen-ui/StreamRenderer";
+import {
+  describeAction,
+  type Interaction,
+  useGenUIActions,
+} from "../gen-ui/useGenUIActions";
 import type { AssistantApi } from "../shared/assistant";
+import type { IdeApi } from "../shared/ide";
 import type { BridgeError, BridgeResult, ShellBridge } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
-import {
-  TEAM_CHAT_MAX_MESSAGE_CHARS,
-  TEAM_CHAT_MAX_SEARCH_CHARS,
-  type TeamChatBridgeApi,
-} from "../shared/team-chat";
+import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { AssistantViewState } from "./assistant-view";
 import type { ShellDocument, ShellElement } from "./dom";
 import type { ExtensionState, ExtensionsApi } from "./extensions-view";
-import type { TeamChatViewState } from "./team-chat-view";
+import { createIdeController } from "./ide-controller";
+import type { KnowledgeViewState } from "./knowledge-view";
+import { teamAgentsFromContext } from "./reference-composer";
+import { createTeamChatController } from "./team-chat-controller";
 import { sha256Hex, verifyArtifact } from "./verify";
 import {
   type ApprovalsState,
@@ -32,6 +33,7 @@ import {
   type ShellState,
   type WorkspacePage,
 } from "./view";
+import type { WelcomePhase } from "./welcome-intro";
 
 const TEXT_MEDIA_TYPES = new Set(["application/json", "application/x-ndjson"]);
 const MAX_RENDERED_ARTIFACT_BYTES = 256 * 1024;
@@ -50,16 +52,6 @@ const DEFAULT_PAID_MODEL_ID = "claude-sonnet-4-5";
 type OptionalValue<T> =
   | { ok: true; value: T }
   | { ok: false; error: string; kind?: BridgeError["kind"] };
-
-async function teamAction<T>(
-  invoke: () => Promise<TeamResult<T>>,
-): Promise<TeamResult<T>> {
-  try {
-    return await invoke();
-  } catch {
-    return { ok: false, code: "unavailable" };
-  }
-}
 
 class WorkbenchFailure extends Error {
   constructor(readonly detail: BridgeError) {
@@ -145,7 +137,10 @@ export function createController(
   extensions?: ExtensionsApi,
   scheduleRefresh?: (tick: () => void, delay: number) => () => void,
   patchHandoff?: PatchHandoffApi,
+  inspectWelcome?: (phase: WelcomePhase) => void,
+  ideApi?: IdeApi,
 ) {
+  const ide = createIdeController(doc, ideApi);
   let extensionState: ExtensionState = {
     items: [],
     busy: false,
@@ -155,6 +150,7 @@ export function createController(
     available: Boolean(extensions),
   };
   let page: WorkspacePage = assistant ? "chat" : "tasks";
+  let knowledge: KnowledgeViewState = { query: "", kind: "all" };
   let settingsError: string | undefined;
   let inspectorOpen = false;
   const emptyAssistant = (): AssistantViewState => ({
@@ -165,6 +161,7 @@ export function createController(
     consent: false,
     busy: false,
     loading: Boolean(assistant),
+    cardDrafts: new Map(),
   });
   let assistantState = emptyAssistant();
   // Only shelved drafts live here. No draft is written to disk or sent to the model.
@@ -172,6 +169,7 @@ export function createController(
   let draftWorkspace: string | undefined;
   const selectChat = (id: string) => {
     if (assistantState.busy || assistantState.loading) return;
+    if (page === "chat" && assistantState.activeId === id) return;
     if (assistantState.draft)
       assistantDrafts.set(assistantState.activeId, assistantState.draft);
     const draft = assistantDrafts.get(id) ?? "";
@@ -181,6 +179,7 @@ export function createController(
     assistantState = {
       ...assistantState,
       activeId: id,
+      cardDrafts: new Map(),
       draft,
       consent: false,
       validation: undefined,
@@ -202,13 +201,6 @@ export function createController(
   let cancelRefresh: (() => void) | undefined;
   let refreshDelay = TASK_REFRESH_MS;
   let clientSeq = 1;
-  // Per-load prefix: the host keeps sent client_message_ids across renderer
-  // reloads, so a bare counter would replay or conflict with earlier sends.
-  const clientIdPrefix = Array.from(
-    globalThis.crypto.getRandomValues(new Uint8Array(8)),
-    (b) => b.toString(16).padStart(2, "0"),
-  ).join("");
-
   let composer: ComposerState = createInitialComposer();
   // Each async action retains its own task's form, even after navigation.
   const launchForms = new Map<string, LaunchCardState>();
@@ -233,34 +225,37 @@ export function createController(
   let patchExport: ExportViewState = { busy: false };
   const selectTask = (id: string | undefined) => {
     if (id !== selectedId) {
+      knowledge = { query: "", kind: "all" };
       selectedId = id;
       patchExport = { busy: false };
     }
   };
 
-  let teamState: TeamChatViewState = {
-    available: Boolean(teamChat),
-    open: false,
-    users: [],
-    conversations: [],
-    draft: "",
-    searchQuery: "",
-    resolvedRefs: {},
-  };
-  const teamDrafts = new Map<string, { text: string }>();
-  const teamKey = (
-    viewer = teamState.viewer,
-    id = teamState.activeConversationId,
-  ) => JSON.stringify([viewer, id]);
-
   let state: ShellState = { tasks: [], events: [], artifacts: [] };
-  let teamContext = 0;
-  let searchVersion = 0;
-  const closeTeamChat = () => {
-    teamContext++;
-    teamState = { ...teamState, open: false };
-    delete teamState.searchHits;
+  const teamController = createTeamChatController(
+    teamChat,
+    root,
+    () => render(),
+    () => render(),
+  );
+  const homeProgressVisible = () =>
+    Boolean(assistant) &&
+    page === "chat" &&
+    !teamController.isOpen() &&
+    !assistantState.loading &&
+    !assistantState.sessions.find((chat) => chat.id === assistantState.activeId)
+      ?.messages.length &&
+    assistantState.pending?.id !== assistantState.activeId;
+  const scheduleNextRefresh = () => {
+    cancelRefresh?.();
+    cancelRefresh = undefined;
+    if (
+      !disposed &&
+      (state.selectedTask?.status === "running" || homeProgressVisible())
+    )
+      cancelRefresh = scheduleRefresh?.(() => void load(true), refreshDelay);
   };
+  const closeTeamChat = teamController.close;
 
   let extensionAnchorId: string | undefined;
   const libraryScroller = () =>
@@ -270,9 +265,22 @@ export function createController(
       .find((el) => el.getAttribute("data-extension-id") === extensionAnchorId)
       ?.getBoundingClientRect?.().top;
   let renderedTaskKey: string | undefined;
+  const openSample = () => {
+    page = "sample";
+    closeTeamChat();
+    render();
+    doc.getElementById("sample-heading")?.focus({ preventScroll: true });
+  };
+  const chatPane = () => root.querySelectorAll("[data-chat-scroll]")[0];
+  const atTail = (pane: ShellElement | undefined) =>
+    !pane ||
+    pane.scrollHeight === undefined ||
+    pane.clientHeight === undefined ||
+    pane.scrollHeight - pane.scrollTop - pane.clientHeight < 32;
   const render = () => {
     if (disposed) return;
     const oldLibraryOffset = libraryScroller()?.scrollTop;
+    const followChat = atTail(chatPane());
     const oldAnchorTop =
       oldLibraryOffset === undefined ? undefined : anchorTop();
     const launch = state.selectedTask
@@ -291,6 +299,18 @@ export function createController(
     state = {
       ...state,
       page,
+      knowledge,
+      onInspectContext: (taskId) => {
+        selectTask(taskId);
+        knowledge.pendingTaskId = taskId;
+        render();
+        void load().finally(() => {
+          if (knowledge.pendingTaskId !== taskId) return;
+          delete knowledge.pendingTaskId;
+          render();
+        });
+      },
+      ...(ideApi ? { renderIde: () => ide.element } : {}),
       settingsError,
       inspectorOpen,
       onToggleInspector: () => {
@@ -307,6 +327,7 @@ export function createController(
         closeTeamChat();
         if (next === "extensions") void refreshExtensions();
         if (next === "settings") void refreshSetup();
+        if (next === "ide" && ideApi) void ide.load();
         render();
         if (next === "extensions") libraryScroller()?.focus();
       },
@@ -362,8 +383,10 @@ export function createController(
                 render();
               },
               onSend: () => void sendAssistant(),
+              onInteraction: (interaction) => void sendAssistant(interaction),
               onSettings: () => void assistantSettings(),
               onNew: () => selectChat(globalThis.crypto.randomUUID()),
+              onSample: openSample,
               onSelect: selectChat,
               onTask: (text) => {
                 if (text && text !== composer.request.trim())
@@ -383,34 +406,8 @@ export function createController(
       composer,
       launch,
       patchExport,
-      teamChat: {
-        ...teamState,
-        onClose: () => {
-          closeTeamChat();
-          render();
-        },
-        onSelectConversation: (conversationId) =>
-          void openTeamConversation(conversationId),
-        onDraftChange: (text) => {
-          if (text) teamDrafts.set(teamKey(), { text });
-          else teamDrafts.delete(teamKey());
-          teamState = { ...teamState, draft: text };
-        },
-        onSend: (text) => void sendTeamMessage(text),
-        onTogglePin: (conversationId, pinned) =>
-          void toggleTeamPin(conversationId, pinned),
-        onToggleReaction: (messageId, emoji, on) =>
-          void toggleTeamReaction(messageId, emoji, on),
-        onResolveReference: (messageId, referenceId) =>
-          void resolveTeamReference(messageId, referenceId),
-        onSearch: (query) => void searchTeamMessages(query),
-        onSearchChange: (searchQuery) => {
-          teamState = { ...teamState, searchQuery };
-        },
-        onSwitchViewer: (viewer) => void switchTeamViewer(viewer),
-        onLoadOlder: () => void loadOlderTeamMessages(),
-      },
-      onOpenTeamChat: () => void openTeamChatPane(),
+      teamChat: teamController.view(teamAgentsFromContext(state.selectedTask)),
+      onOpenTeamChat: () => void teamController.open(),
       onComposerChange: (patch) => {
         const submitButton = () =>
           Array.from(root.querySelectorAll("[data-action]")).find(
@@ -494,7 +491,10 @@ export function createController(
         [el.scrollLeft, el.scrollTop] as const,
       ]),
     );
-    const nextTaskKey = state.selectedTask && taskKey(state.selectedTask);
+    const nextTaskKey =
+      page === "sample"
+        ? "recorded:csv"
+        : state.selectedTask && taskKey(state.selectedTask);
     const details = () =>
       Array.from(root.querySelectorAll("[data-disclosure-key]"));
     const expanded = new Set(
@@ -506,6 +506,18 @@ export function createController(
     );
     renderedTaskKey = nextTaskKey;
     root.replaceChildren(renderShell(doc, state));
+    inspectWelcome?.(
+      page !== "chat" ||
+        teamController.isOpen() ||
+        assistantState.sessions.length > 0 ||
+        assistantState.draft
+        ? "other"
+        : assistantState.loading
+          ? "loading"
+          : assistantLoaded
+            ? "welcome"
+            : "static",
+    );
     const library = libraryScroller();
     if (library && oldLibraryOffset !== undefined) {
       library.scrollTop = oldLibraryOffset;
@@ -523,6 +535,15 @@ export function createController(
       const position = scroll.get(pane.getAttribute("data-scroll-key"));
       if (position) [pane.scrollLeft, pane.scrollTop] = position;
     }
+    // Navigation/new-conversation can reveal the overview after a completed
+    // task stopped polling. Keep one timer, without waiting for a manual load.
+    if (!loadPromise) scheduleNextRefresh();
+    const chat = chatPane();
+    if (
+      chat?.scrollHeight &&
+      (followChat || !scroll.has(chat.getAttribute("data-scroll-key")))
+    )
+      chat.scrollTop = chat.scrollHeight;
     if (!focusKey || !focusAttr) return;
     const targets = Array.from(root.querySelectorAll(`[${focusAttr}]`));
     const keyed = (key: string) =>
@@ -736,9 +757,11 @@ export function createController(
       doc.activeElement.scrollIntoView?.({ block: "nearest" });
   };
 
-  const sendAssistant = async () => {
+  const sendAssistant = async (interaction?: Interaction) => {
     if (!assistant || assistantState.busy || assistantState.loading) return;
-    const text = assistantState.draft.trim();
+    const text = interaction
+      ? describeAction(interaction)
+      : assistantState.draft.trim();
     if (!text) return;
     if (!assistantState.configured || !assistantState.consent) {
       assistantState = {
@@ -752,23 +775,38 @@ export function createController(
     const activeId = assistantState.activeId;
     if (!assistantWorkspace) return;
     const generation = scopeGeneration;
+    const turnId = globalThis.crypto.randomUUID();
+    const seenMessages =
+      assistantState.sessions.find((s) => s.id === activeId)?.messages.length ??
+      0;
+    const previewDrafts = new Map<string, CardDraft>();
+    const stream = new StreamRenderer(
+      doc,
+      useGenUIActions(
+        [],
+        seenMessages + 1,
+        "You can respond when the reply is ready.",
+        previewDrafts,
+        () => {},
+      ),
+    );
     assistantState = {
       ...assistantState,
       busy: true,
-      pending: { id: activeId, text },
+      pending: { id: activeId, text, turnId, stream },
       validation: undefined,
       error: undefined,
     };
     render();
     try {
       const result = await assistant.request({
-        action: "send",
+        ...(interaction
+          ? { action: "interact" as const, interaction }
+          : { action: "send" as const, text }),
+        turnId,
         workspace: assistantWorkspace,
-        seenMessages:
-          assistantState.sessions.find((s) => s.id === activeId)?.messages
-            .length ?? 0,
+        seenMessages,
         id: activeId,
-        text,
         consent: true,
       });
       if (scopeGeneration !== generation) return;
@@ -790,11 +828,17 @@ export function createController(
         ? {
             ...assistantState,
             sessions: result.sessions,
+            cardDrafts: new Map([
+              ...(assistantState.cardDrafts ?? []),
+              ...previewDrafts,
+            ]),
             configured: result.configured,
             health: result.health,
             setup: result.setup ?? assistantState.setup,
             draft:
-              assistantState.activeId === activeId ? "" : assistantState.draft,
+              !interaction && assistantState.activeId === activeId
+                ? ""
+                : assistantState.draft,
             busy: false,
           }
         : {
@@ -848,450 +892,6 @@ export function createController(
         error:
           error instanceof Error ? error.message : "Workbench is unavailable.",
       };
-    }
-  };
-
-  const loadTeamBootstrap = async () => {
-    if (!teamChat) return;
-    const context = teamContext;
-    try {
-      const res = await teamChat["team.state"]({});
-      if (context !== teamContext) return;
-      if (!res.ok) {
-        teamState = {
-          ...teamState,
-          available: false,
-          error: `Team chat error: ${res.code}`,
-        };
-        return;
-      }
-      const nextConvId =
-        teamState.activeConversationId &&
-        res.value.conversations.some(
-          (c) => c.conversation_id === teamState.activeConversationId,
-        )
-          ? teamState.activeConversationId
-          : res.value.conversations[0]?.conversation_id;
-      const nextTeamState: TeamChatViewState = {
-        ...teamState,
-        available: true,
-        label: res.value.label,
-        capabilities: res.value.capabilities,
-        viewer: res.value.viewer,
-        users: res.value.users,
-        conversations: res.value.conversations,
-      };
-      delete nextTeamState.error;
-      if (
-        teamState.viewer !== res.value.viewer ||
-        teamState.activeConversationId !== nextConvId
-      ) {
-        teamContext++;
-        delete nextTeamState.activeView;
-        delete nextTeamState.searchHits;
-        delete nextTeamState.activeConversationId;
-        nextTeamState.searchQuery = "";
-        nextTeamState.draft =
-          teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.text ?? "";
-        nextTeamState.resolvedRefs = {};
-      }
-      if (nextConvId) nextTeamState.activeConversationId = nextConvId;
-      teamState = nextTeamState;
-    } catch {
-      if (context !== teamContext) return;
-      teamState = {
-        ...teamState,
-        available: false,
-        error: "Team chat is unavailable.",
-      };
-    }
-  };
-
-  const openTeamConversation = async (
-    conversationId: string,
-    options?: { preserveHistory?: boolean },
-  ) => {
-    if (!teamChat) return;
-    const preserveHistory = options?.preserveHistory === true;
-    const switchedConversation =
-      teamState.activeConversationId !== conversationId;
-    if (switchedConversation) teamContext++;
-    const context = teamContext;
-    if (!preserveHistory) searchVersion++;
-    const loadingState: TeamChatViewState = {
-      ...teamState,
-      activeConversationId: conversationId,
-      loading: true,
-      ...(switchedConversation
-        ? {
-            searchQuery: "",
-            draft:
-              teamDrafts.get(teamKey(teamState.viewer, conversationId))?.text ??
-              "",
-          }
-        : {}),
-    };
-    if (!preserveHistory) delete loadingState.searchHits;
-    if (switchedConversation) delete loadingState.activeView;
-    delete loadingState.error;
-    if (switchedConversation) delete loadingState.notice;
-    teamState = loadingState;
-    render();
-    try {
-      const res = await teamChat["team.open"]({
-        conversation_id: conversationId,
-      });
-      if (context !== teamContext) return;
-      if (!res.ok) {
-        teamState = {
-          ...teamState,
-          loading: false,
-          error: `Team chat error: ${res.code}`,
-        };
-        render();
-        return;
-      }
-      const lastSeq = res.value.messages.at(-1)?.sequence;
-      if (lastSeq !== undefined && lastSeq > 0) {
-        await teamChat["team.markRead"]({
-          conversation_id: conversationId,
-          sequence: lastSeq,
-        });
-      }
-      if (context !== teamContext) return;
-      await loadTeamBootstrap();
-      if (context !== teamContext) {
-        return;
-      }
-      const previousView =
-        preserveHistory &&
-        teamState.activeView?.conversation.conversation_id === conversationId
-          ? teamState.activeView
-          : undefined;
-      let nextView = res.value;
-      if (previousView) {
-        const freshIds = new Set(res.value.messages.map((m) => m.message_id));
-        const keptOlder = previousView.messages.filter(
-          (m) => !freshIds.has(m.message_id),
-        );
-        if (keptOlder.length > 0) {
-          nextView = {
-            ...res.value,
-            messages: [...keptOlder, ...res.value.messages].sort(
-              (a, b) => a.sequence - b.sequence,
-            ),
-            older_cursor: previousView.older_cursor,
-          };
-        }
-      }
-      teamState = {
-        ...teamState,
-        loading: false,
-        activeConversationId: conversationId,
-        activeView: nextView,
-      };
-      render();
-    } catch {
-      if (context !== teamContext) return;
-      teamState = {
-        ...teamState,
-        loading: false,
-        error: "Unable to open conversation.",
-      };
-      render();
-    }
-  };
-
-  const loadOlderTeamMessages = async () => {
-    const convId = teamState.activeConversationId;
-    const currentView = teamState.activeView;
-    const cursor = currentView?.older_cursor;
-    if (!teamChat || !convId || !currentView || !cursor || teamState.loading) {
-      return;
-    }
-    const context = teamContext;
-    teamState = { ...teamState, loading: true };
-    render();
-    try {
-      const res = await teamChat["team.open"]({
-        conversation_id: convId,
-        before: cursor,
-      });
-      if (context !== teamContext) return;
-      if (!res.ok) {
-        teamState = {
-          ...teamState,
-          loading: false,
-          notice: `Unable to load older messages (${res.code}).`,
-        };
-        render();
-        return;
-      }
-      const existingIds = new Set(
-        currentView.messages.map((m) => m.message_id),
-      );
-      const olderUnique = res.value.messages.filter(
-        (m) => !existingIds.has(m.message_id),
-      );
-      teamState = {
-        ...teamState,
-        loading: false,
-        activeView: {
-          ...currentView,
-          messages: [...olderUnique, ...currentView.messages],
-          older_cursor: res.value.older_cursor,
-        },
-      };
-      render();
-    } catch {
-      if (context !== teamContext) return;
-      teamState = {
-        ...teamState,
-        loading: false,
-        notice: "Unable to load older messages.",
-      };
-      render();
-    }
-  };
-
-  const openTeamChatPane = async () => {
-    if (!teamChat) return;
-    teamState = { ...teamState, open: true };
-    render();
-    await loadTeamBootstrap();
-    if (!teamState.open) return;
-    if (teamState.activeConversationId) {
-      await openTeamConversation(teamState.activeConversationId, {
-        preserveHistory: true,
-      });
-    } else {
-      render();
-    }
-  };
-
-  const sendTeamMessage = async (body: string) => {
-    if (!teamChat || !teamState.activeConversationId) return;
-    const convId = teamState.activeConversationId;
-    const key = teamKey();
-    const context = teamContext;
-    const draft = teamDrafts.get(key);
-    const keepDraft = (notice: string) => {
-      if (context !== teamContext) return;
-      teamState = {
-        ...teamState,
-        notice,
-      };
-      render();
-    };
-    if (body.length > TEAM_CHAT_MAX_MESSAGE_CHARS) {
-      keepDraft(
-        `Message is too long (${body.length}/${TEAM_CHAT_MAX_MESSAGE_CHARS} characters). Shorten it and send again.`,
-      );
-      return;
-    }
-    try {
-      const res = await teamChat["team.send"]({
-        input: {
-          conversation_id: convId,
-          body,
-          client_message_id: `shell-msg-${clientIdPrefix}-${clientSeq++}`,
-          reply_to: null,
-          references: [],
-        },
-      });
-      if (!res.ok) {
-        keepDraft(
-          `Message was not sent (${res.code}). Edit it and send again.`,
-        );
-        return;
-      }
-      if (context !== teamContext && teamKey() === key) return;
-      if (teamDrafts.get(key) === draft) teamDrafts.delete(key);
-      if (context !== teamContext) return;
-      const sent = { ...teamState, draft: teamDrafts.get(key)?.text ?? "" };
-      delete sent.notice;
-      teamState = sent;
-      await openTeamConversation(convId, { preserveHistory: true });
-      if (teamState.open && context === teamContext)
-        Array.from(root.querySelectorAll("[data-message-id]"))
-          .find(
-            (el) => el.getAttribute("data-message-id") === res.value.message_id,
-          )
-          ?.scrollIntoView?.({ block: "nearest" });
-    } catch {
-      keepDraft("Unable to send message. Edit it and send again.");
-    }
-  };
-
-  const toggleTeamPin = async (conversationId: string, pinned: boolean) => {
-    if (!teamChat) return;
-    const context = teamContext;
-    const res = await teamAction(() =>
-      teamChat["team.setPinned"]({
-        conversation_id: conversationId,
-        pinned,
-      }),
-    );
-    if (context !== teamContext) return;
-    if (!res.ok) {
-      teamState = { ...teamState, notice: `Team chat error: ${res.code}` };
-      render();
-      return;
-    }
-    await loadTeamBootstrap();
-    render();
-  };
-
-  const toggleTeamReaction = async (
-    messageId: string,
-    emoji: ReactionEmoji,
-    on: boolean,
-  ) => {
-    const convId = teamState.activeConversationId;
-    if (!teamChat || !convId) return;
-    const context = teamContext;
-    const res = await teamAction(() =>
-      teamChat["team.setReaction"]({
-        message_id: messageId,
-        emoji,
-        on,
-      }),
-    );
-    if (context !== teamContext) return;
-    if (!res.ok) {
-      teamState = { ...teamState, notice: `Team chat error: ${res.code}` };
-      render();
-      return;
-    }
-    const applyReactions = (messages: readonly MessageView[]) =>
-      messages.map((msg) =>
-        msg.message_id === messageId
-          ? { ...msg, reactions: res.value.reactions }
-          : msg,
-      );
-    const currentView = teamState.activeView;
-    const hits = teamState.searchHits;
-    const inView = Boolean(
-      currentView?.messages.some((msg) => msg.message_id === messageId),
-    );
-    const inHits = Boolean(hits?.some((msg) => msg.message_id === messageId));
-    if (!inView && !inHits) {
-      await openTeamConversation(convId, { preserveHistory: true });
-      return;
-    }
-    const next: TeamChatViewState = { ...teamState };
-    if (currentView && inView)
-      next.activeView = {
-        ...currentView,
-        messages: applyReactions(currentView.messages),
-      };
-    if (hits && inHits) next.searchHits = applyReactions(hits);
-    teamState = next;
-    render();
-  };
-
-  const resolveTeamReference = async (
-    messageId: string,
-    referenceId: string,
-  ) => {
-    if (!teamChat) return;
-    const context = teamContext;
-    const res = await teamAction(() =>
-      teamChat["team.resolveReference"]({
-        message_id: messageId,
-        reference_id: referenceId,
-      }),
-    );
-    if (context !== teamContext) return;
-    if (!res.ok) {
-      teamState = { ...teamState, notice: `Team chat error: ${res.code}` };
-      render();
-      return;
-    }
-    const key = `${messageId}:${referenceId}`;
-    const resolved: Record<string, ReferencePreview> = {
-      ...teamState.resolvedRefs,
-      [key]: res.value,
-    };
-    teamState = { ...teamState, resolvedRefs: resolved };
-    render();
-  };
-
-  const searchTeamMessages = async (query: string) => {
-    if (!teamChat) return;
-    const context = teamContext;
-    const version = ++searchVersion;
-    teamState = { ...teamState, searchQuery: query };
-    const trimmed = query.trim();
-    if (!trimmed) {
-      const next = { ...teamState, searchQuery: "" };
-      delete next.searchHits;
-      teamState = next;
-      render();
-      return;
-    }
-    if (trimmed.length > TEAM_CHAT_MAX_SEARCH_CHARS) {
-      teamState = {
-        ...teamState,
-        searchQuery: query,
-        notice: `Search is too long (${trimmed.length}/${TEAM_CHAT_MAX_SEARCH_CHARS} characters). Shorten it and search again.`,
-      };
-      render();
-      return;
-    }
-    const res = await teamAction(() =>
-      teamChat["team.search"]({ query: trimmed }),
-    );
-    if (context !== teamContext || version !== searchVersion) return;
-    if (!res.ok) {
-      teamState = {
-        ...teamState,
-        notice: `Team chat error: ${res.code}`,
-      };
-      render();
-      return;
-    }
-    const found: TeamChatViewState = {
-      ...teamState,
-      searchHits: res.value.hits,
-    };
-    delete found.notice;
-    teamState = found;
-    render();
-  };
-
-  const switchTeamViewer = async (viewer: string) => {
-    if (!teamChat) return;
-    const context = ++teamContext;
-    const res = await teamAction(() =>
-      teamChat["team.switchViewer"]({ viewer }),
-    );
-    if (context !== teamContext) return;
-    if (!res.ok) {
-      teamState = { ...teamState, notice: `Team chat error: ${res.code}` };
-      render();
-      return;
-    }
-    const nextConvId = res.value.conversations[0]?.conversation_id;
-    teamContext++;
-    const nextTeamState: TeamChatViewState = {
-      ...teamState,
-      viewer: res.value.viewer,
-      users: res.value.users,
-      conversations: res.value.conversations,
-      draft: teamDrafts.get(teamKey(res.value.viewer, nextConvId))?.text ?? "",
-      searchQuery: "",
-      resolvedRefs: {},
-    };
-    delete nextTeamState.searchHits;
-    delete nextTeamState.activeView;
-    delete nextTeamState.activeConversationId;
-    if (nextConvId) nextTeamState.activeConversationId = nextConvId;
-    teamState = nextTeamState;
-    if (nextConvId) {
-      await openTeamConversation(nextConvId);
-    } else {
-      render();
     }
   };
 
@@ -1841,12 +1441,28 @@ export function createController(
     return payloads;
   };
 
+  const openTask = (taskId: string) => {
+    page = "tasks";
+    selectTask(taskId);
+    closeTeamChat();
+    void load();
+  };
+
   const loadOnce = async (background: boolean) => {
     try {
       const described = await value(bridge["workbench.describe"]({}));
       const tasks = await value(bridge["tasks.list"]({}));
-      if (!background) await loadTeamBootstrap();
+      if (!background) await teamController.bootstrap();
       if (disposed || loadRequested) return;
+      if (background && homeProgressVisible()) {
+        // The overview needs only authoritative counts and connectivity, not
+        // every selected task's transcript, artifacts, and verification data.
+        state = { ...state, describe: described, tasks, onSelect: openTask };
+        delete state.error;
+        refreshDelay = TASK_REFRESH_MS;
+        render();
+        return;
+      }
       const selected =
         tasks.find((task) => task.task_id === selectedId) ?? tasks[0];
       selectTask(selected?.task_id);
@@ -1857,19 +1473,30 @@ export function createController(
       )
         patchExport = { busy: false };
       if (!selected) {
+        refreshDelay = TASK_REFRESH_MS;
         state = {
           describe: described,
           tasks,
           events: [],
           artifacts: [],
+          onSelect: openTask,
           onRefresh: () => void load(),
         };
         render();
         return;
       }
-      const inspected = await value(
-        bridge["tasks.inspect"]({ task_id: selected.task_id }),
-      );
+      const inspectParams = { task_id: selected.task_id };
+      const projected = await bridge["tasks.inspect"]({
+        ...inspectParams,
+        include_context_map: true,
+      });
+      if (disposed || loadRequested) return;
+      const inspection =
+        !projected.ok && projected.error.kind === "protocol"
+          ? await bridge["tasks.inspect"](inspectParams)
+          : projected;
+      if (!inspection.ok) throw new WorkbenchFailure(inspection.error);
+      const inspected = inspection.result;
       if (disposed || loadRequested) return;
       const [verification, diff, evidence, events] = await Promise.all([
         optionalValue(async () => {
@@ -2029,12 +1656,7 @@ export function createController(
         eventsCapped,
         transcript,
         artifacts,
-        onSelect: (taskId) => {
-          page = "tasks";
-          selectTask(taskId);
-          closeTeamChat();
-          void load();
-        },
+        onSelect: openTask,
         onRefresh: () => void load(),
       };
       if (verification.ok) nextState.verification = verification.value;
@@ -2051,12 +1673,26 @@ export function createController(
       if (disposed || loadRequested || selectedId !== selected.task_id) return;
       state = nextState;
       refreshDelay = TASK_REFRESH_MS;
-      if (!background || (page === "tasks" && !teamState.open)) render();
+      if (
+        !background ||
+        ((page === "tasks" || page === "knowledge") && !teamController.isOpen())
+      )
+        render();
     } catch (error) {
       if (disposed || loadRequested) return;
       if (background) {
         // Keep the last task and editable controls usable during a transient outage.
         refreshDelay = Math.min(MAX_REFRESH_MS, refreshDelay * 2);
+        if (homeProgressVisible()) {
+          state = {
+            ...state,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Workbench is unavailable.",
+          };
+          render();
+        }
         return;
       }
       displayError(
@@ -2067,6 +1703,7 @@ export function createController(
 
   const load = (background = false) => {
     if (disposed) return Promise.resolve();
+    if (!background && page === "ide" && ideApi) void ide.load();
     cancelRefresh?.();
     cancelRefresh = undefined;
     if (!background) loadRequested = true;
@@ -2081,11 +1718,7 @@ export function createController(
         loadPromise = undefined;
         if (disposed) return;
         if (loadRequested) void load();
-        else if (state.selectedTask?.status === "running")
-          cancelRefresh = scheduleRefresh?.(
-            () => void load(true),
-            refreshDelay,
-          );
+        else scheduleNextRefresh();
       });
     }
     return loadPromise;
@@ -2096,11 +1729,43 @@ export function createController(
   };
 
   const unsubscribeLibrary = extensions?.onChanged?.(() => {
-    if (disposed || page !== "extensions" || teamState.open) return;
+    if (disposed || page !== "extensions" || teamController.isOpen()) return;
     if (extensionState.busy) libraryChanged = true;
     else void refreshExtensions();
   });
+  let bufferedTurn = "";
+  let bufferedText = "";
+  let frame: number | undefined;
+  const paintDelta = () => {
+    frame = undefined;
+    const pending = assistantState.pending;
+    if (
+      !disposed &&
+      pending &&
+      pending.turnId === bufferedTurn &&
+      pending.id === assistantState.activeId
+    ) {
+      const pane = chatPane();
+      const follow = atTail(pane);
+      pending.stream.append(bufferedText);
+      if (follow && pane?.scrollHeight) pane.scrollTop = pane.scrollHeight;
+    }
+    bufferedText = "";
+  };
+  const unsubscribeDelta = assistant?.onDelta?.((delta) => {
+    if (disposed || assistantState.pending?.turnId !== delta.turnId) return;
+    if (bufferedTurn !== delta.turnId) bufferedText = "";
+    bufferedTurn = delta.turnId;
+    bufferedText += delta.text;
+    if (frame !== undefined) return;
+    if (globalThis.requestAnimationFrame)
+      frame = globalThis.requestAnimationFrame(paintDelta);
+    else paintDelta();
+  });
   const dispose = () => {
+    if (frame !== undefined) globalThis.cancelAnimationFrame?.(frame);
+    unsubscribeDelta?.();
+    ide.dispose();
     unsubscribeLibrary?.();
     disposed = true;
     loadRequested = false;
@@ -2108,5 +1773,5 @@ export function createController(
     cancelRefresh = undefined;
   };
 
-  return { load, settled, dispose };
+  return { load, settled, dispose, openSample };
 }

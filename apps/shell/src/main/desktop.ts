@@ -16,6 +16,8 @@ import type {
   safeStorage,
 } from "electron";
 import { DESKTOP_MODEL_CHANNEL } from "../shared/desktop-model";
+import { IDE_EDIT_CHANNEL } from "../shared/ide";
+import { HELP_REPLAY, HELP_SAMPLE } from "../shared/welcome";
 import { resolveDockerHost } from "./docker-host";
 import { resolveDockerPath } from "./docker-path";
 import {
@@ -571,12 +573,59 @@ export async function createDesktop(
     Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
       projectMenu,
-      { role: "editMenu" },
+      {
+        label: "Edit",
+        submenu: [
+          {
+            label: "Undo",
+            accelerator: "CmdOrCtrl+Z",
+            click: (_item, focused) => {
+              if (focused === window)
+                window.webContents.send(IDE_EDIT_CHANNEL, "undo");
+              else if (focused)
+                BrowserWindow.fromId(focused.id)?.webContents.undo();
+            },
+          },
+          {
+            label: "Redo",
+            accelerator:
+              process.platform === "darwin" ? "Shift+Cmd+Z" : "Ctrl+Y",
+            click: (_item, focused) => {
+              if (focused === window)
+                window.webContents.send(IDE_EDIT_CHANNEL, "redo");
+              else if (focused)
+                BrowserWindow.fromId(focused.id)?.webContents.redo();
+            },
+          },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        role: "help",
+        submenu: [
+          {
+            label: "Replay intro",
+            click: () => window.webContents.send(HELP_REPLAY),
+          },
+          {
+            label: "Explore sample run",
+            click: () => window.webContents.send(HELP_SAMPLE),
+          },
+        ],
+      },
     ]),
   );
 
   return {
     isChanging: () => changing || closing,
+    ideContext() {
+      if (changing || closing || source === demo) return undefined;
+      return { root: source, signal: chatLifetime.signal };
+    },
     chatContext() {
       if (changing || closing) throw new Error("Workspace changing");
       return {

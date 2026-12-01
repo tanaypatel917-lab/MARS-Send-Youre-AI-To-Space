@@ -1,5 +1,9 @@
 import { verifyCommit } from "./git-probe";
-import { hasInvisibleCodePoint, validateLocatorPath } from "./path-rules";
+import {
+  hasInvisibleCodePoint,
+  normalizePathSearchText,
+  validateLocatorPath,
+} from "./path-rules";
 import type { RepoRegistry } from "./registry";
 import {
   COMMIT_SHA_PATTERN,
@@ -21,7 +25,7 @@ function basename(path: string): string {
 
 /** 0 exact file name, 1 file name prefix, 2 path prefix, 3 file name substring, 4 path substring, -1 no match. */
 export function rankPath(path: string, query: string): number {
-  const lowerPath = path.toLowerCase();
+  const lowerPath = normalizePathSearchText(path, "NFD");
   const lowerName = basename(lowerPath);
   if (lowerName === query) return 0;
   if (lowerName.startsWith(query)) return 1;
@@ -51,12 +55,13 @@ function keepBest(bucket: PathMatch[], match: PathMatch, limit: number): void {
 }
 
 function normalizeQuery(query: string): string | null {
-  const nfc = query.normalize("NFC").trim().toLowerCase();
+  const nfc = normalizePathSearchText(query.trim());
   if (nfc.length === 0 || nfc.length > SEARCH_MAX_QUERY_LENGTH) return null;
   if (hasInvisibleCodePoint(nfc)) return null;
   for (const char of nfc)
     if (char.charCodeAt(0) < 0x20 || char === "\u007f") return null;
-  return nfc;
+  // Decomposed matching lets a prefix end before a combining mark.
+  return nfc.normalize("NFD");
 }
 
 /**
@@ -112,7 +117,7 @@ export async function searchPaths(
       skipped += 1;
       return;
     }
-    const rank = rankPath(path.normalize("NFC"), query);
+    const rank = rankPath(path, query);
     if (rank < 0) return;
     // The committed spelling is returned verbatim: git never normalises names.
     keepBest(buckets[rank] as PathMatch[], { path, rank }, limit);

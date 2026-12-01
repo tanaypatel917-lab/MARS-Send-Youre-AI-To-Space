@@ -155,6 +155,72 @@ test("real loopback workbench serves all nine read methods through the bridge", 
   }
 });
 
+test("desktop inspection retries the legacy payload after an older host returns HTTP 400", async () => {
+  const data = await loadFixtureData();
+  const { server, url } = await runningServer(data);
+  const attempts: unknown[] = [];
+  try {
+    const bridge = createBridge({
+      connectionScope: data.describe.scope,
+      transport: createLoopbackTransport({
+        url,
+        token: TOKEN,
+        fetch: Object.assign(
+          async (input: RequestInfo | URL, init?: RequestInit) => {
+            const request = JSON.parse(String(init?.body));
+            if (request.method === "tasks.inspect") {
+              attempts.push(request.params);
+              if (request.params.include_context_map)
+                return Response.json(
+                  {
+                    error: {
+                      code: "invalid_request",
+                      message: "Invalid workbench request.",
+                    },
+                  },
+                  { status: 400 },
+                );
+            }
+            return fetch(input, init);
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      }),
+    });
+    const api = Object.fromEntries(
+      READ_METHODS.map((method) => [
+        method,
+        (params: unknown) => bridge.call(method, params),
+      ]),
+    ) as ShellBridge;
+    const doc = new MiniDocument();
+    const controller = createController(api, doc, doc.root);
+    try {
+      await controller.load();
+      const taskId = "fixture-pending";
+      const row = () =>
+        findAll(
+          doc.root,
+          (node) =>
+            node.tagName === "BUTTON" &&
+            node.getAttribute("data-task-id") === taskId,
+        )[0];
+      expect(row()).toBeDefined();
+      row()?.click();
+      await controller.settled();
+      expect(attempts.slice(-2)).toEqual([
+        { task_id: taskId, include_context_map: true },
+        { task_id: taskId },
+      ]);
+      expect(doc.root.textContent).toContain("Pending sample task.");
+    } finally {
+      controller.dispose();
+    }
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test("fixture event cursors page generated events through the real controller transport", async () => {
   const data = await loadFixtureData();
   const taskId = "fixture-running";

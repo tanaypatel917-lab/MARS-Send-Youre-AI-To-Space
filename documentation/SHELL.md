@@ -59,13 +59,13 @@ The Assistant makes one text completion per send. It cannot read files, run comm
 | --- | --- | --- |
 | Main (`src/main`, Node) | Supervise the bundled workbench, accept native folder selection, handle model settings through a separate settings window, send consented chat messages to the fixed OpenRouter route, store completed turns locally per project, hold the bearer token from the private connection file, and forward strictly validated workbench and Team Chat methods over separate IPC channels. Serve exact allowlisted assets from `mars-shell://app/` with CSP and persist window size. | Arbitrary RPC or provider endpoints, remote workbench hosts, or renderer-supplied file paths or commands |
 | Preload (`src/preload`, sandboxed) | Expose `window.marsWorkbench` (15 workbench methods), `window.marsTeamChat` (9 Team Chat methods), `window.marsAssistant` (load, send, model settings), and, in managed mode, `window.marsExtensions` (list bundled entries and request installation by ID) as frozen objects on separate IPC channels | Expose `ipcRenderer`, Node, or anything else |
-| Renderer (`src/renderer`, Chromium sandbox, `contextIsolation`, no Node) | Build the DOM with `createElement`/`textContent`/`setAttribute` only; project transcripts with `@mars/ui-core`; re-check artifact and exported-patch SHA-256 with WebCrypto before rendering | `innerHTML` and friends (not in its DOM type), inline scripts/styles, network (`connect-src 'none'`), links, images, imports other than its own modules, `@mars/ui-core`, `@mars/output-format`, `@mars/team-chat` (types) |
+| Renderer (`src/renderer`, Chromium sandbox, `contextIsolation`, no Node) | Build DOM nodes directly; project transcripts with `@mars/ui-core`; re-check artifact and export hashes with WebCrypto; preserve mixed editor line endings with the bounded, browser-only `diff/lib/diff/character.js` entry point | `innerHTML` and friends (not in its DOM type), inline scripts/styles, network (`connect-src 'none'`), links, images, or runtime imports outside the renderer allowlist |
 
 Workbench bridge methods (the whitelist):
 - Read methods (9): `workbench.describe`, `tasks.list`, `tasks.inspect`, `tasks.events`, `tasks.artifact`, `tasks.diff`, `tasks.verification`, `tasks.evidence`, `tasks.journal`.
 - Write / lifecycle methods (6): `tasks.create`, `tasks.start`, `tasks.resume`, `tasks.steer`, `tasks.cancel`, `tasks.export`.
 
-Team Chat bridge methods (the whitelist, separate `mars-shell:team-chat` IPC channel): `team.state`, `team.open`, `team.send`, `team.markRead`, `team.setPinned`, `team.setReaction`, `team.resolveReference`, `team.search`, `team.switchViewer`.
+Team Chat bridge methods (the whitelist, separate `mars-shell:team-chat` IPC channel): `team.state`, `team.open`, `team.send`, `team.markRead`, `team.setPinned`, `team.setReaction`, `team.resolveReference`, `team.search`, `team.searchCode`, `team.switchViewer`.
 
 Anything outside the allowlists is answered `refused` without contacting the workbench.
 

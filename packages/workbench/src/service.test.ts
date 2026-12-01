@@ -525,10 +525,20 @@ test("actual SDK projects its own journal and recalls bounded scoped history aft
   });
   expect(reconfigured.getModel("fixture/free")).toBeUndefined();
   ({ client, service } = await f.start(fetch, undefined, reconfigured));
-  expect(
-    (await rpc("tasks.inspect", { task_id: first.task_id })).body.result
-      .model_tier,
-  ).toBe("free");
+  const legacyInspection = (
+    await rpc("tasks.inspect", { task_id: first.task_id })
+  ).body.result;
+  expect(legacyInspection.model_tier).toBe("free");
+  expect(legacyInspection).not.toHaveProperty("context_map");
+  const projectedInspection = (
+    await rpc("tasks.inspect", {
+      task_id: first.task_id,
+      include_context_map: true,
+    })
+  ).body.result;
+  expect(projectedInspection).toMatchObject({
+    context_map: { graph: { state: "unavailable" } },
+  });
   expect(
     (
       await rpc("tasks.journal", {

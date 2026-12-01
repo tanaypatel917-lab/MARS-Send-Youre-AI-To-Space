@@ -36,7 +36,12 @@ test("renderer sources and built bundle have no unsafe DOM, code, or network pri
       /\bwss?:\/\//i,
     ];
     for (const path of paths) {
-      const content = await readFile(path, "utf8");
+      // An SVG namespace identifier is not a network endpoint. Every other
+      // URL remains forbidden, including a URL in any SVG attribute.
+      const content = (await readFile(path, "utf8")).replaceAll(
+        '"http://www.w3.org/2000/svg"',
+        '"SVG_NAMESPACE"',
+      );
       for (const expression of forbidden)
         expect(content).not.toMatch(expression);
     }
@@ -49,7 +54,11 @@ test("renderer sources and built bundle have no unsafe DOM, code, or network pri
         const declaration = content.slice(importStart, match.index);
         const typeOnly = /^\s*import\s+type\b/.test(declaration);
         if (typeOnly || specifier.startsWith(".")) continue;
-        expect(["@mars/ui-core", "@mars/output-format"]).toContain(specifier);
+        expect([
+          "@mars/ui-core",
+          "@mars/output-format",
+          "diff/lib/diff/character.js",
+        ]).toContain(specifier);
       }
     }
 

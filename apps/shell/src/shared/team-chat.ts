@@ -2,6 +2,7 @@ import type {
   ConversationPage,
   ConversationSummary,
   MentionIndex,
+  PathSearchMatch,
   ReactionEmoji,
   ReactionView,
   ReferencePreview,
@@ -23,10 +24,12 @@ export const TEAM_CHAT_METHODS = [
   "team.setReaction",
   "team.resolveReference",
   "team.search",
+  "team.searchCode",
   "team.switchViewer",
 ] as const;
 
 export type TeamChatMethod = (typeof TEAM_CHAT_METHODS)[number];
+export type TeamCodeMatch = PathSearchMatch & { repo_name: string };
 
 const TEAM_CHAT_METHOD_SET: ReadonlySet<string> = new Set(TEAM_CHAT_METHODS);
 
@@ -37,11 +40,18 @@ export function isTeamChatMethod(value: unknown): value is TeamChatMethod {
 export const TEAM_CHAT_CHANNEL = "mars-shell:team-chat";
 /** Mirrors `MAX_MESSAGE_CHARS` from `@mars/team-chat` (asserted in tests). */
 export const TEAM_CHAT_MAX_MESSAGE_CHARS = 4000;
+/** Mirrors `MAX_REFERENCES_PER_MESSAGE` from `@mars/team-chat` (asserted in tests). */
+export const TEAM_CHAT_MAX_REFERENCES_PER_MESSAGE = 8;
 /** Mirrors `MAX_SEARCH_QUERY_CHARS` from `@mars/team-chat` (asserted in tests). */
 export const TEAM_CHAT_MAX_SEARCH_CHARS = 200;
+/** The Team references RPC limits the path query independently of its locator. */
+export const TEAM_CHAT_MAX_CODE_QUERY_CHARS = 256;
+export const TEAM_CHAT_MAX_CODE_REPO_ID_CHARS = 64;
+export const TEAM_CHAT_CODE_REPO_ID_PATTERN = /^[A-Za-z0-9_.-]+$/;
 export const TEAM_CHAT_GLOBAL = "marsTeamChat";
 
 export type TeamChatBootstrapState = {
+  connected?: boolean;
   label: TeamServiceLabel;
   capabilities: TeamCapabilities;
   viewer: string;
@@ -67,6 +77,7 @@ export type TeamChatParams = {
   };
   "team.resolveReference": { message_id: string; reference_id: string };
   "team.search": { query: string; conversation_id?: string | null };
+  "team.searchCode": { query: string; repo_id?: string | undefined };
   "team.switchViewer": { viewer: string };
 };
 
@@ -79,6 +90,7 @@ export type TeamChatResults = {
   "team.setReaction": { reactions: ReactionView[] };
   "team.resolveReference": ReferencePreview;
   "team.search": SearchResult;
+  "team.searchCode": TeamCodeMatch[];
   "team.switchViewer": TeamChatBootstrapState;
 };
 

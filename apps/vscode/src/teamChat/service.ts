@@ -421,7 +421,7 @@ export class RpcTeamService implements TeamService {
       body: `${hit.cut_before ? "…" : ""}${hit.excerpt}${hit.cut_after ? "…" : ""}`,
       created_at: hit.created_at,
       reply_to: null,
-      reactions: [],
+      reactions: this.reactionViews(hit.message_id),
       references: [],
     };
   }
@@ -687,25 +687,26 @@ export class RpcTeamService implements TeamService {
     emoji: ReactionEmoji,
     on: boolean,
   ): Promise<TeamResult<{ reactions: ReactionView[] }>> {
-    const message = this.findMessage(messageId);
-    if (!message) return Promise.resolve(fail("not_found"));
     if (!this.serverCapabilities.reactions)
       return Promise.resolve(fail("invalid"));
-    return this.guard(message.conversation_id, async () => {
-      await this.identity();
-      const state = await this.client.setReaction(messageId, emoji, on);
-      const rest = (this.reactions.get(messageId) ?? []).filter(
-        (r) => r.emoji !== state.emoji,
-      );
-      if (state.count > 0)
-        rest.push({
-          emoji: state.emoji,
-          count: state.count,
-          reacted: state.reacted,
-        });
-      this.reactions.set(messageId, rest);
-      return { reactions: this.reactionViews(messageId) };
-    });
+    return this.guard(
+      this.findMessage(messageId)?.conversation_id ?? null,
+      async () => {
+        await this.identity();
+        const state = await this.client.setReaction(messageId, emoji, on);
+        const rest = (this.reactions.get(messageId) ?? []).filter(
+          (r) => r.emoji !== state.emoji,
+        );
+        if (state.count > 0)
+          rest.push({
+            emoji: state.emoji,
+            count: state.count,
+            reacted: state.reacted,
+          });
+        this.reactions.set(messageId, rest);
+        return { reactions: this.reactionViews(messageId) };
+      },
+    );
   }
 
   resolveReference(
@@ -812,7 +813,10 @@ export class RpcTeamService implements TeamService {
     return typeof roots === "function" ? roots() : (roots ?? [process.cwd()]);
   }
 
-  private async refreshWorkspaceGit(dirs: readonly string[]): Promise<void> {
+  private async refreshWorkspaceGit(
+    dirs: readonly string[],
+    fresh = false,
+  ): Promise<void> {
     const now = (this.options.now ?? Date.now)();
     const read = this.options.readGit ?? readGit;
     const active = new Set(dirs);
@@ -826,7 +830,8 @@ export class RpcTeamService implements TeamService {
           entry = { checkout: null, expires: 0 };
           this.workspaceGit.set(dir, entry);
         }
-        if (entry.pending || entry.expires > now) return entry.pending;
+        if (entry.pending || (!fresh && entry.expires > now))
+          return entry.pending;
         const current = entry;
         current.pending = Promise.resolve()
           .then(async () => {
@@ -927,6 +932,94 @@ export class RpcTeamService implements TeamService {
       users: this.users(),
       agent_available: Boolean(this.serverCapabilities.agent),
     };
+  }
+
+  searchWorkspacePaths(
+    query: string,
+    repoId?: string,
+  ): Promise<TeamResult<(PathSearchMatch & { repo_name: string })[]>> {
+    return this.guard(null, async () => {
+      await this.identity();
+      if (!this.serverCapabilities.references) return [];
+      const [root] = this.openWorkspaceDirs();
+      if (!root) return [];
+      await this.refreshWorkspaceGit([root], true);
+      const checkout = this.workspaceGit.get(root)?.checkout;
+      if (!checkout?.sha) return [];
+      const commit_sha = checkout.sha;
+      const folder = basename(root).trim().toLowerCase();
+      const priority = (repo: { repo_id: string; label: string }) => {
+        const names = [repo.repo_id, repo.label].map((name) =>
+          name.trim().toLowerCase(),
+        );
+        return checkout.origin && names.includes(checkout.origin)
+          ? 0
+          : names.includes(folder)
+            ? 1
+            : 2;
+      };
+      const candidates = [...this.repos.values()]
+        .filter((repo) => !repoId || repo.repo_id === repoId)
+        .sort((a, b) => priority(a) - priority(b));
+      // Names only order the search. Git confirms the exact commit, including
+      // aliases and forks that the message audience may access independently.
+      const limit = 8;
+      const concurrency = 8;
+      const best: (PathSearchMatch & {
+        repo_name: string;
+        position: number;
+      })[] = [];
+      for (let offset = 0; offset < candidates.length; offset += concurrency) {
+        const results = await Promise.all(
+          candidates.slice(offset, offset + concurrency).map(async (repo) => {
+            try {
+              const result = await this.client.searchPaths({
+                repo_id: repo.repo_id,
+                commit_sha,
+                query,
+              });
+              return result.state === "ok"
+                ? result.matches
+                    .slice(0, limit)
+                    .map(({ path, rank }, position) => ({
+                      repo_id: repo.repo_id,
+                      repo_name: repo.label,
+                      commit_sha,
+                      path,
+                      rank,
+                      position,
+                    }))
+                : [];
+            } catch (error) {
+              const code = teamErrorCode(error);
+              const rpc = isRpcError(error) ? (error as RpcError) : undefined;
+              // The authorized list can outlive a registration or permission.
+              if (
+                code === "forbidden" ||
+                code === "not_found" ||
+                (rpc?.kind === "server" && rpc.code === "unavailable")
+              )
+                return [];
+              throw error;
+            }
+          }),
+        );
+        if (
+          this.openWorkspaceDirs()[0] !== root ||
+          this.head(root) !== commit_sha
+        )
+          return [];
+        best.push(...results.flat());
+        best.sort((a, b) => a.rank - b.rank || a.position - b.position);
+        best.splice(limit);
+        if (
+          best.length === limit &&
+          best.every((match) => match.rank === 0 && match.position === 0)
+        )
+          break;
+      }
+      return best.map(({ position: _position, ...match }) => match);
+    });
   }
 
   searchPaths(

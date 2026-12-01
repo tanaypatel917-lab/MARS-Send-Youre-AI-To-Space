@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 export async function buildShell(outdir: string): Promise<void> {
@@ -71,9 +71,20 @@ export async function buildShell(outdir: string): Promise<void> {
     resolve(root, "src/renderer/index.html"),
     resolve(rendererDir, "index.html"),
   );
-  await copyFile(
-    resolve(root, "src/renderer/shell.css"),
+  await writeFile(
     resolve(rendererDir, "shell.css"),
+    [
+      await readFile(resolve(root, "src/renderer/shell.css"), "utf8"),
+      await readFile(resolve(root, "src/renderer/ide.css"), "utf8"),
+    ].join("\n"),
+  );
+  await copyFile(
+    resolve(root, "src/renderer/knowledge.css"),
+    resolve(rendererDir, "knowledge.css"),
+  );
+  await copyFile(
+    resolve(root, "src/renderer/team-chat.css"),
+    resolve(rendererDir, "team-chat.css"),
   );
   for (const icon of ["orbit.svg", "navigation.svg", "desktop-icons.svg"])
     await copyFile(resolve(root, "assets", icon), resolve(rendererDir, icon));

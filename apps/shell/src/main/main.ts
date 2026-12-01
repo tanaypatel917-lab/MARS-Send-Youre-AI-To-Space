@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -14,13 +15,18 @@ import {
 import { createAssistant } from "./assistant";
 import { explicitConnection, resolveConnection } from "./connection";
 import { createDesktop } from "./desktop";
+import { createIde } from "./ide";
+import { prepareIntroProfile } from "./intro-profile";
 import {
   registerAssistantBridge,
   registerBridge,
+  registerIdeBridge,
   registerPatchHandoff,
   registerTeamChatBridge,
+  registerWelcomeBridge,
 } from "./ipc";
 import { createPatchHandoff } from "./patch-handoff";
+import { createQuitGuard } from "./quit-guard";
 import {
   appResponseHeaders,
   resolveAppAsset,
@@ -32,7 +38,7 @@ import {
 } from "./session";
 import { layoutPath, loadWindowLayout, saveWindowLayout } from "./settings";
 import { createSetupJournal, observeBridge } from "./setup-journal";
-import { createTeamChatBridge } from "./team-chat-bridge";
+import { createDesktopTeamChat } from "./team-chat-connection";
 import { createLoopbackTransport } from "./transport";
 
 protocol.registerSchemesAsPrivileged([
@@ -46,11 +52,16 @@ app.enableSandbox();
 const trustedOrigin = "mars-shell://app";
 const indexPage = `${trustedOrigin}/index.html`;
 const recoveryPage = `${trustedOrigin}/recovery.html`;
+let desktop: Awaited<ReturnType<typeof createDesktop>> | undefined;
+const teamChat = createDesktopTeamChat(process.env, () => {
+  const root = desktop?.ideContext()?.root;
+  return root ? [root] : [];
+});
+delete process.env.MARS_DESKTOP_TEAM_TOKEN;
 const managed = app.isPackaged && !explicitConnection();
 const primary = !managed || app.requestSingleInstanceLock();
 if (!primary) app.quit();
 let mainWindow: BrowserWindow | undefined;
-let desktop: Awaited<ReturnType<typeof createDesktop>> | undefined;
 let shuttingDown = false;
 
 app.on("second-instance", () => {
@@ -66,6 +77,9 @@ app.on("web-contents-created", (_event, contents) => {
 
 app.on("ready", async () => {
   if (!primary) return;
+  const profile = managed
+    ? await prepareIntroProfile(app.getPath("userData"))
+    : undefined;
   const defaultSession = session.defaultSession;
   defaultSession.setPermissionRequestHandler(
     (_webContents, _permission, callback) => callback(false),
@@ -134,6 +148,24 @@ app.on("ready", async () => {
   mainWindow = window;
   const openRenderer = installRendererRecovery(window);
   const senderPolicy = { trustedOrigin, trustedContents: window.webContents };
+  if (profile) registerWelcomeBridge(ipcMain, profile, senderPolicy);
+  const ide = createIde({
+    context: () => desktop?.ideContext(),
+    copy: (text) => clipboard.writeText(text),
+    confirmCommand: async (command, label) => {
+      const result = await dialog.showMessageBox(window, {
+        type: "question",
+        message: `Run this command in ${label}?`,
+        detail: `${command}\n\nThis runs on your computer in the source project, outside the agent sandbox. Interactive commands are not supported. Commands stop after 30 seconds or 128 KB of output.`,
+        buttons: ["Cancel", "Run command"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      return result.response === 1;
+    },
+  });
+  registerIdeBridge(ipcMain, ide, senderPolicy);
+  window.on("closed", ide.dispose);
   const newBridge = () =>
     createReconnectingBridge({
       resolve: () => (desktop ? desktop.resolve() : resolveConnection()),
@@ -171,7 +203,7 @@ app.on("ready", async () => {
     ),
     senderPolicy,
   );
-  registerTeamChatBridge(ipcMain, createTeamChatBridge(), senderPolicy);
+  registerTeamChatBridge(ipcMain, teamChat, senderPolicy);
   registerAssistantBridge(
     ipcMain,
     createAssistant({
@@ -234,6 +266,9 @@ function installRendererRecovery(window: BrowserWindow) {
     closing = true;
     dismissPrompt();
   });
+  contents.on("will-prevent-unload", () => {
+    closing = false;
+  });
   window.on("responsive", dismissPrompt);
   window.on("unresponsive", async () => {
     if (isClosing() || stopped || hangPrompt) return;
@@ -291,15 +326,22 @@ function showDesktopStartupError() {
   app.quit();
 }
 
+const quitDesktop = createQuitGuard({
+  window: () => mainWindow,
+  onShutdown: () => {
+    shuttingDown = true;
+  },
+  shutdown: async () => {
+    try {
+      await desktop?.close();
+    } finally {
+      desktop = undefined;
+    }
+  },
+  quit: () => app.quit(),
+});
 app.on("before-quit", (event) => {
-  if (!desktop) return;
-  event.preventDefault();
-  if (shuttingDown) return;
-  shuttingDown = true;
-  void desktop.close().finally(() => {
-    desktop = undefined;
-    app.quit();
-  });
+  if (desktop) quitDesktop(event);
 });
 
 app.on("window-all-closed", () => app.quit());

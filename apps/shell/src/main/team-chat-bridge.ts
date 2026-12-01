@@ -9,7 +9,11 @@ import {
 import { z } from "zod";
 import {
   isTeamChatMethod,
+  TEAM_CHAT_CODE_REPO_ID_PATTERN,
+  TEAM_CHAT_MAX_CODE_QUERY_CHARS,
+  TEAM_CHAT_MAX_CODE_REPO_ID_CHARS,
   type TeamChatBootstrapState,
+  type TeamChatBridgeApi,
   type TeamChatMethod,
 } from "../shared/team-chat";
 
@@ -60,6 +64,16 @@ const TeamChatParamSchemas = {
       conversation_id: idString.nullable().optional(),
     })
     .strict(),
+  "team.searchCode": z
+    .object({
+      query: z.string().trim().min(1).max(TEAM_CHAT_MAX_CODE_QUERY_CHARS),
+      repo_id: z
+        .string()
+        .max(TEAM_CHAT_MAX_CODE_REPO_ID_CHARS)
+        .regex(TEAM_CHAT_CODE_REPO_ID_PATTERN)
+        .optional(),
+    })
+    .strict(),
   "team.switchViewer": z
     .object({
       viewer: idString,
@@ -74,33 +88,67 @@ export interface TeamChatBridge {
 export interface TeamChatBridgeOptions {
   service?: TeamService;
   viewer?: string;
+  /** Desktop startup must not silently substitute the sample team's activity. */
+  disconnected?: boolean;
+  searchCode?: TeamChatBridgeApi["team.searchCode"];
 }
 
 export function createTeamChatBridge(
   options: TeamChatBridgeOptions = {},
 ): TeamChatBridge {
+  if (options.disconnected) {
+    return {
+      async call(method, params): Promise<TeamResult<unknown>> {
+        if (!isTeamChatMethod(method)) return fail("forbidden");
+        if (!TeamChatParamSchemas[method].safeParse(params ?? {}).success)
+          return fail("invalid");
+        if (method !== "team.state") return fail("unavailable");
+        return {
+          ok: true,
+          value: {
+            label: "SERVICE",
+            connected: false,
+            viewer: "",
+            users: [],
+            conversations: [],
+            mention_index: { repos: [] },
+            capabilities: {
+              reactions: false,
+              search: false,
+              realtime: false,
+              references: false,
+            },
+          } satisfies TeamChatBootstrapState,
+        };
+      },
+    };
+  }
   const service: TeamService = options.service ?? new FixtureTeamService();
   const label = service.label;
-  const capabilities = service.capabilities;
   const initialUsers = service.users();
   let viewer =
     service.currentUser?.() ??
     options.viewer ??
     initialUsers[0]?.user_id ??
     "user-maya";
+  const currentViewer = () =>
+    service.currentUser ? service.currentUser() : viewer;
 
   const bootstrap = async (): Promise<TeamResult<TeamChatBootstrapState>> => {
-    const listed = await service.listConversations(viewer);
+    const listed = await service.listConversations(currentViewer() ?? "");
     if (!listed.ok) return listed;
+    const authenticatedViewer = currentViewer();
+    if (!authenticatedViewer) return fail("unauthorized");
     return {
       ok: true,
       value: {
         label,
-        capabilities,
-        viewer,
+        connected: true,
+        capabilities: { ...service.capabilities, realtime: false },
+        viewer: authenticatedViewer,
         users: service.users(),
         conversations: listed.value,
-        mention_index: service.mentionIndex(viewer),
+        mention_index: service.mentionIndex(authenticatedViewer),
       },
     };
   };
@@ -108,15 +156,16 @@ export function createTeamChatBridge(
   return {
     async call(method, params): Promise<TeamResult<unknown>> {
       if (!isTeamChatMethod(method)) return fail("forbidden");
-      if (service.disabled?.()) return fail("unavailable");
 
       const parsed = TeamChatParamSchemas[method].safeParse(params ?? {});
       if (!parsed.success) return fail("invalid");
 
       try {
+        if (method === "team.state") return await bootstrap();
+        if (service.disabled?.()) return fail("unavailable");
+        const activeViewer = currentViewer();
+        if (!activeViewer) return fail("unauthorized");
         switch (method) {
-          case "team.state":
-            return await bootstrap();
           case "team.open": {
             const p = parsed.data as z.infer<
               (typeof TeamChatParamSchemas)["team.open"]
@@ -125,7 +174,7 @@ export function createTeamChatBridge(
             if (p.before !== undefined) openOpts.before = p.before;
             if (p.limit !== undefined) openOpts.limit = p.limit;
             return await service.openConversation(
-              viewer,
+              activeViewer,
               p.conversation_id,
               openOpts,
             );
@@ -134,14 +183,14 @@ export function createTeamChatBridge(
             const p = parsed.data as z.infer<
               (typeof TeamChatParamSchemas)["team.send"]
             >;
-            return await service.sendMessage(viewer, p.input);
+            return await service.sendMessage(activeViewer, p.input);
           }
           case "team.markRead": {
             const p = parsed.data as z.infer<
               (typeof TeamChatParamSchemas)["team.markRead"]
             >;
             return await service.markRead(
-              viewer,
+              activeViewer,
               p.conversation_id,
               p.sequence,
             );
@@ -150,14 +199,18 @@ export function createTeamChatBridge(
             const p = parsed.data as z.infer<
               (typeof TeamChatParamSchemas)["team.setPinned"]
             >;
-            return await service.setPinned(viewer, p.conversation_id, p.pinned);
+            return await service.setPinned(
+              activeViewer,
+              p.conversation_id,
+              p.pinned,
+            );
           }
           case "team.setReaction": {
             const p = parsed.data as z.infer<
               (typeof TeamChatParamSchemas)["team.setReaction"]
             >;
             return await service.setReaction(
-              viewer,
+              activeViewer,
               p.message_id,
               p.emoji,
               p.on,
@@ -168,7 +221,7 @@ export function createTeamChatBridge(
               (typeof TeamChatParamSchemas)["team.resolveReference"]
             >;
             return await service.resolveReference(
-              viewer,
+              activeViewer,
               p.message_id,
               p.reference_id,
             );
@@ -178,10 +231,18 @@ export function createTeamChatBridge(
               (typeof TeamChatParamSchemas)["team.search"]
             >;
             return await service.searchMessages(
-              viewer,
+              activeViewer,
               p.query,
               p.conversation_id,
             );
+          }
+          case "team.searchCode": {
+            const input = parsed.data as z.infer<
+              (typeof TeamChatParamSchemas)["team.searchCode"]
+            >;
+            return options.searchCode
+              ? await options.searchCode(input)
+              : { ok: true, value: [] };
           }
           case "team.switchViewer": {
             if (service.currentUser !== undefined) return fail("forbidden");

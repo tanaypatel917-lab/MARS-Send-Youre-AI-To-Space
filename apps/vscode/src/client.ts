@@ -272,6 +272,7 @@ export class MarsClient {
       usage_totals: _usage,
       pinned: _pinned,
       context_rows: _context,
+      context_map: _map,
       ...task
     } = validate(
       InspectResultSchema,

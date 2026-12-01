@@ -1,3 +1,10 @@
+import type { CardDraft } from "../gen-ui/components";
+import { StreamRenderer } from "../gen-ui/StreamRenderer";
+import {
+  describeAction,
+  type Interaction,
+  useGenUIActions,
+} from "../gen-ui/useGenUIActions";
 import type { AssistantSession } from "../shared/assistant";
 import {
   HEALTH_LABEL,
@@ -18,7 +25,11 @@ export type AssistantViewState = {
   loading: boolean;
   error?: string | undefined;
   validation?: "key" | "consent" | undefined;
-  pending?: { id: string; text: string } | undefined;
+  pending?:
+    | { id: string; text: string; turnId: string; stream: StreamRenderer }
+    | undefined;
+  cardDrafts?: Map<string, CardDraft>;
+  onInteraction?: (interaction: Interaction) => void;
   health?: ModelHealth | undefined;
   setup?: SetupSummary | undefined;
   onDraft?: (draft: string) => void;
@@ -29,6 +40,7 @@ export type AssistantViewState = {
   onNew?: () => void;
   onSelect?: (id: string) => void;
   onTask?: (text: string) => void;
+  onSample?: () => void;
 };
 
 function action(
@@ -45,6 +57,7 @@ function action(
 export function renderAssistant(
   doc: ShellDocument,
   state: AssistantViewState,
+  homeContent?: ShellElement,
 ): ShellElement {
   const validation =
     state.validation === "key" && !state.configured
@@ -63,13 +76,33 @@ export function renderAssistant(
   );
   connect.setAttribute("data-focus-key", "connect-model");
   const session = state.sessions.find((item) => item.id === state.activeId);
-  const messages = [
+  const messages: AssistantSession["messages"] = [
     ...(session?.messages ?? []),
     ...(state.pending?.id === state.activeId
       ? [{ role: "user" as const, content: state.pending.text }]
       : []),
   ];
   const empty = messages.length === 0;
+  const renderReply = (text: string, index: number) => {
+    const renderer = new StreamRenderer(
+      doc,
+      useGenUIActions(
+        messages,
+        index,
+        state.busy || state.loading
+          ? "Actions are available when the reply is ready."
+          : !state.configured || !state.onInteraction
+            ? "Connect a model to send a response."
+            : !state.consent
+              ? "Allow sharing this chat with OpenRouter to send a response."
+              : undefined,
+        state.cardDrafts ?? new Map(),
+        (i) => state.onInteraction?.(i),
+      ),
+    );
+    renderer.append(text, true);
+    return renderer.element;
+  };
   const health = state.health?.state ?? "unchecked";
   const healthy = health === "ok" || health === "unchecked";
   // The live composer does not re-render on each keystroke.
@@ -220,6 +253,7 @@ export function renderAssistant(
     {
       class: `main assistant-main${empty ? " is-empty" : ""}`,
       "data-panel": "assistant",
+      "data-scroll-key": `assistant:${state.activeId}`,
     },
     h(
       doc,
@@ -229,7 +263,7 @@ export function renderAssistant(
         doc,
         "div",
         { class: "breadcrumb" },
-        "Workspace",
+        "Chat",
         h(doc, "span", {}, "/"),
         h(doc, "strong", {}, session?.title ?? "New conversation"),
       ),
@@ -241,6 +275,8 @@ export function renderAssistant(
       "section",
       {
         class: "assistant-scroll",
+        "data-scroll-key": `assistant-log:${state.activeId}`,
+        "data-chat-scroll": true,
         role: "log",
         "aria-label": "Assistant conversation",
         "aria-live": "polite",
@@ -254,11 +290,20 @@ export function renderAssistant(
               h(
                 doc,
                 "div",
-                { class: "orbit-mark", "aria-hidden": "true" },
-                "✳",
+                {
+                  class: "intro-slot",
+                  "data-welcome-mark": "",
+                  "aria-hidden": "true",
+                },
+                h(doc, "div", { class: "orbit-mark" }),
               ),
-              h(doc, "p", { class: "eyebrow" }, "MARS  /  ASSISTANT"),
-              h(doc, "h1", {}, "Where should we start?"),
+              h(doc, "p", { class: "eyebrow" }, "MARS"),
+              h(
+                doc,
+                "h1",
+                { id: "welcome-heading", tabindex: "-1" },
+                "Where should we start?",
+              ),
               h(
                 doc,
                 "p",
@@ -293,11 +338,18 @@ export function renderAssistant(
                     "An agent edits your project with the approvals you grant, runs your checks, and hands back a patch.",
                   ),
                   startTaskAction("start-task-welcome"),
+                  action(
+                    doc,
+                    "Explore sample run",
+                    "sample-link",
+                    state.onSample,
+                  ),
                 ),
               ),
             ),
+            ...(homeContent ? [homeContent] : []),
           ]
-        : messages.map((message) =>
+        : messages.map((message, index) =>
             h(
               doc,
               "article",
@@ -318,7 +370,16 @@ export function renderAssistant(
                   { class: "message-author" },
                   message.role === "user" ? "You" : "MARS",
                 ),
-                h(doc, "pre", { class: "message-content" }, message.content),
+                message.role === "assistant"
+                  ? renderReply(message.content, index)
+                  : h(
+                      doc,
+                      "pre",
+                      { class: "message-content" },
+                      message.interaction
+                        ? describeAction(message.interaction)
+                        : message.content,
+                    ),
                 message.role === "assistant"
                   ? action(doc, "Make a task  ↗", "message-handoff", () =>
                       state.onTask?.(message.content),
@@ -327,12 +388,24 @@ export function renderAssistant(
               ),
             ),
           )),
-      state.busy
+      state.busy && state.pending?.id === state.activeId
         ? h(
             doc,
-            "p",
-            { class: "thinking", role: "status" },
-            "✧  MARS is thinking…",
+            "article",
+            { class: "assistant-message message-assistant" },
+            h(
+              doc,
+              "div",
+              { class: "message-avatar", "aria-hidden": "true" },
+              "✳",
+            ),
+            h(
+              doc,
+              "div",
+              { class: "message-body" },
+              h(doc, "p", { class: "message-author" }, "MARS"),
+              state.pending.stream.element,
+            ),
           )
         : null,
     ),

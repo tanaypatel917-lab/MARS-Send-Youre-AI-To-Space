@@ -1,13 +1,24 @@
 import type { Task } from "@mars/contracts";
 import { type ProjectionEvent, projectTranscript } from "@mars/ui-core";
+import type { CardDraft } from "../gen-ui/components";
+import { StreamRenderer } from "../gen-ui/StreamRenderer";
+import {
+  describeAction,
+  type Interaction,
+  useGenUIActions,
+} from "../gen-ui/useGenUIActions";
 import type { AssistantApi, AssistantSession } from "../shared/assistant";
+import type { IdeApi } from "../shared/ide";
 import type {
   DescribeResult,
   DiffResult,
+  InspectResult,
   ResultFor,
   ShellBridge,
 } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
+import type { TeamChatBridgeApi } from "../shared/team-chat";
+import type { WelcomeApi } from "../shared/welcome";
 import {
   type Bot,
   containsModelKey,
@@ -18,15 +29,27 @@ import {
   serializeDesktopData,
   taskPrompt,
 } from "./desktop-store";
-import type { ShellDocument } from "./dom";
+import type { ShellDocument, ShellElement } from "./dom";
 import type { ExtensionItem, ExtensionsApi } from "./extensions-view";
+import { createIdeController } from "./ide-controller";
+import { type KnowledgeViewState, renderKnowledge } from "./knowledge-view";
+import { renderProjectProgress } from "./project-progress-view";
+import { teamAgentsFromContext } from "./reference-composer";
+import { renderSample } from "./sample-view";
+import { createTeamChatController } from "./team-chat-controller";
+import { renderTeamChatPane } from "./team-chat-view";
 import { renderTranscript } from "./transcript";
 import { verifyArtifact } from "./verify";
+import { mountWelcomeIntro } from "./welcome-intro";
 
 type Page =
   | "home"
   | "bots"
   | "sessions"
+  | "editor"
+  | "knowledge"
+  | "team"
+  | "sample"
   | "needs"
   | "mods"
   | "settings"
@@ -38,6 +61,9 @@ export type DesktopHost = {
   marsWorkbench?: ShellBridge;
   marsAssistant?: AssistantApi;
   marsExtensions?: ExtensionsApi;
+  marsIde?: IdeApi;
+  marsWelcome?: WelcomeApi;
+  marsTeamChat?: TeamChatBridgeApi;
   marsPatchHandoff?: PatchHandoffApi;
   localStorage?: Pick<Storage, "getItem" | "setItem">;
   matchMedia?: (query: string) => MediaQueryList;
@@ -53,6 +79,10 @@ const paths: Record<string, string> = {
   home: "⌂",
   bots: "▦",
   sessions: "☷",
+  editor: "‹›",
+  knowledge: "◎",
+  team: "☏",
+  sample: "▤",
   needs: "✓",
   mods: "◇",
   settings: "⚙",
@@ -101,6 +131,7 @@ export function createDesktopUI(host: DesktopHost) {
   let verification: ResultFor<"tasks.verification"> | undefined;
   let diff: DiffResult | undefined;
   let detailError = "";
+  let workbenchAvailable = false;
   let events: ProjectionEvent[] = [];
   const payloadCache = new Map<string, unknown>();
   let steerDraft = "";
@@ -118,6 +149,78 @@ export function createDesktopUI(host: DesktopHost) {
   const approvals = { read: true, write: false, execute: false };
   const native = Boolean(host.marsWorkbench);
   let chatConsent = false;
+  let chatRevision = 0;
+  const chatCards = new Map<string, CardDraft>();
+  let pendingChat:
+    | {
+        id: string;
+        turnId: string;
+        prompt: string;
+        view: StreamRenderer;
+        buffered: string;
+      }
+    | undefined;
+  let chatFrame: number | undefined;
+  const shellDoc = doc as unknown as ShellDocument;
+  const team = createTeamChatController(
+    host.marsTeamChat,
+    root as unknown as ShellElement,
+    render,
+    () => navigate("home"),
+  );
+  const ide = host.marsIde && createIdeController(shellDoc, host.marsIde);
+  const knowledge: KnowledgeViewState = { query: "", kind: "all" };
+  let contextTask: InspectResult | undefined;
+  let contextError = "";
+  let contextGeneration = 0;
+  const intro =
+    host.marsWelcome &&
+    mountWelcomeIntro(host.marsWelcome, doc, () => navigate("sample"));
+
+  function clearContext() {
+    contextGeneration++;
+    contextTask = undefined;
+    contextError = "";
+    delete knowledge.pendingTaskId;
+    delete knowledge.selectedId;
+  }
+  async function inspectContext(id: string) {
+    const bridge = host.marsWorkbench;
+    clearContext();
+    if (!bridge || !tasks.some((t) => t.task_id === id)) {
+      render();
+      return;
+    }
+    const generation = contextGeneration;
+    knowledge.pendingTaskId = id;
+    render();
+    try {
+      const params = { task_id: id };
+      const projected = await bridge["tasks.inspect"]({
+        ...params,
+        include_context_map: true,
+      });
+      const result =
+        !projected.ok && projected.error.kind === "protocol"
+          ? await bridge["tasks.inspect"](params)
+          : projected;
+      if (generation === contextGeneration) {
+        if (result.ok) contextTask = result.result;
+        else
+          contextError =
+            "Could not load this session’s knowledge. Try refreshing.";
+      }
+    } catch {
+      if (generation === contextGeneration)
+        contextError =
+          "Could not load this session’s knowledge. Try refreshing.";
+    } finally {
+      if (!disposed && generation === contextGeneration) {
+        delete knowledge.pendingTaskId;
+        if (page === "knowledge" || page === "team") render();
+      }
+    }
+  }
 
   function el<K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -218,14 +321,22 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function navigate(next: Page) {
     if (busy) return;
+    if (page === "team" && next !== "team") team.close();
     stash();
     page = next;
     profileOpen = false;
     search = "";
     render();
+    if (next === "editor") void ide?.load();
+    if (next === "team") void team.open();
+    if ((next === "knowledge" || next === "team") && !contextTask) {
+      const selected = task() ?? tasks[0];
+      if (selected) void inspectContext(selected.task_id);
+    }
   }
   function newSession(id = botId) {
     if (busy) return;
+    if (page === "team") team.close();
     stash();
     botId = id;
     sessionId = undefined;
@@ -243,11 +354,14 @@ export function createDesktopUI(host: DesktopHost) {
     approvals.write = false;
     approvals.execute = false;
     chatConsent = false;
+    chatCards.clear();
     render();
   }
   function openSession(id: string) {
     if (busy) return;
+    if (page === "team") team.close();
     stash();
+    const changed = sessionId !== id;
     sessionId = id;
     const s = localSession();
     botId = s?.botId ?? "mars";
@@ -266,6 +380,7 @@ export function createDesktopUI(host: DesktopHost) {
     approvals.write = false;
     approvals.execute = false;
     chatConsent = false;
+    if (changed) chatCards.clear();
     render();
     void loadDetails();
   }
@@ -313,6 +428,8 @@ export function createDesktopUI(host: DesktopHost) {
     if (refreshing || disposed) return;
     refreshing = true;
     const generation = workspaceGeneration;
+    const wasAvailable = workbenchAvailable;
+    const hadTasks = tasks.length > 0;
     const before = JSON.stringify([
       description,
       tasks,
@@ -330,6 +447,7 @@ export function createDesktopUI(host: DesktopHost) {
           bridge["tasks.list"]({}),
         ]);
         if (disposed || generation !== workspaceGeneration) return;
+        workbenchAvailable = d.ok && t.ok;
         if (d.ok) {
           const scope = JSON.stringify(d.result.scope);
           // Key/model updates reconnect the same project: keep its in-progress prompt.
@@ -342,6 +460,7 @@ export function createDesktopUI(host: DesktopHost) {
             modelChoice = "default";
             paidModelConsent = false;
             payloadCache.clear();
+            clearContext();
           }
           connectedScope = scope;
           description = d.result;
@@ -351,8 +470,14 @@ export function createDesktopUI(host: DesktopHost) {
         else if (!t.ok) notice = t.error.message;
       }
       if (host.marsAssistant && !busy) {
+        const revision = chatRevision;
         const r = await host.marsAssistant.request({ action: "load" });
-        if (disposed || generation !== workspaceGeneration) return;
+        if (
+          disposed ||
+          generation !== workspaceGeneration ||
+          revision !== chatRevision
+        )
+          return;
         if (r.ok) {
           configured = r.configured;
           chats = r.sessions;
@@ -360,6 +485,7 @@ export function createDesktopUI(host: DesktopHost) {
         } else if (initialLoad) notice = r.error;
       }
     } catch {
+      if (generation === workspaceGeneration) workbenchAvailable = false;
       if (initialLoad)
         notice =
           "The local workbench is not ready. You can still save drafts and set up your bots.";
@@ -368,15 +494,37 @@ export function createDesktopUI(host: DesktopHost) {
       if (generation !== workspaceGeneration) {
         if (!disposed) void refresh();
       } else {
+        const needsContext = page === "knowledge" || page === "team";
+        const contextId = knowledge.pendingTaskId ?? contextTask?.task_id;
+        if (
+          !workbenchAvailable ||
+          (contextId && !tasks.some((t) => t.task_id === contextId))
+        ) {
+          if (contextId) clearContext();
+        }
+        if (
+          needsContext &&
+          workbenchAvailable &&
+          !knowledge.pendingTaskId &&
+          !contextTask &&
+          !contextError
+        ) {
+          const selected = task() ?? tasks[0];
+          if (selected && (!wasAvailable || !hadTasks || contextId))
+            void inspectContext(selected.task_id);
+        }
         const changed =
+          wasAvailable !== workbenchAvailable ||
           before !==
-          JSON.stringify([description, tasks, chats, configured, notice]);
+            JSON.stringify([description, tasks, chats, configured, notice]);
         const wasInitial = initialLoad;
         initialLoad = false;
         if (
           !disposed &&
           (wasInitial || changed) &&
-          !["profile", "customize", "mods", "bots", "help"].includes(page)
+          !["profile", "customize", "mods", "bots", "help", "editor"].includes(
+            page,
+          )
         )
           render();
         if (!disposed && detailsNeedRefresh && (!sessionId || task())) {
@@ -552,6 +700,93 @@ export function createDesktopUI(host: DesktopHost) {
       render();
     }
   }
+  function clearPendingChat() {
+    pendingChat = undefined;
+    if (chatFrame !== undefined)
+      doc.defaultView?.cancelAnimationFrame(chatFrame);
+    chatFrame = undefined;
+  }
+  function beginPendingChat(id: string, prompt: string) {
+    const turnId = globalThis.crypto.randomUUID();
+    chatRevision++;
+    pendingChat = {
+      id,
+      turnId,
+      prompt,
+      view: new StreamRenderer(shellDoc),
+      buffered: "",
+    };
+    render();
+    const pane = doc.querySelector(".conversation");
+    if (pane) pane.scrollTop = pane.scrollHeight;
+    return turnId;
+  }
+  const stopChatDeltas = host.marsAssistant?.onDelta?.(({ turnId, text }) => {
+    const pending = pendingChat;
+    if (!pending || pending.turnId !== turnId || disposed) return;
+    pending.buffered += text;
+    const flush = () => {
+      chatFrame = undefined;
+      if (pendingChat !== pending || !pending.buffered) return;
+      const pane = doc.querySelector(".conversation");
+      const follow =
+        pane && pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
+      pending.view.append(pending.buffered);
+      pending.buffered = "";
+      if (follow) pane.scrollTop = pane.scrollHeight;
+    };
+    const win = doc.defaultView;
+    if (!win) flush();
+    else if (chatFrame === undefined)
+      chatFrame = win.requestAnimationFrame(flush);
+  });
+  async function interact(interaction: Interaction) {
+    const assistant = host.marsAssistant;
+    const session = chat();
+    if (
+      busy ||
+      !configured ||
+      !chatConsent ||
+      !assistant ||
+      !session ||
+      !chatWorkspace
+    )
+      return;
+    const generation = workspaceGeneration;
+    busy = true;
+    notice = "";
+    const turnId = beginPendingChat(session.id, describeAction(interaction));
+    try {
+      const result = await assistant.request({
+        action: "interact",
+        workspace: chatWorkspace,
+        id: session.id,
+        seenMessages: session.messages.length,
+        interaction,
+        turnId,
+        consent: true,
+      });
+      if (disposed || generation !== workspaceGeneration) return;
+      if (!result.ok) throw new Error(result.error);
+      chats = result.sessions;
+      configured = result.configured;
+      chatWorkspace = result.workspace;
+      chatConsent = false;
+    } catch (error) {
+      if (disposed || generation !== workspaceGeneration) return;
+      notice =
+        error instanceof Error
+          ? error.message
+          : "Could not send the card response.";
+    } finally {
+      clearPendingChat();
+      busy = false;
+      if (!disposed) {
+        render();
+        void refresh();
+      }
+    }
+  }
   async function send() {
     if (busy || !draft.trim()) return;
     const text = draft.trim();
@@ -578,6 +813,7 @@ export function createDesktopUI(host: DesktopHost) {
       render();
       return;
     }
+    const generation = workspaceGeneration;
     busy = true;
     notice = "";
     render();
@@ -590,14 +826,17 @@ export function createDesktopUI(host: DesktopHost) {
           throw new Error(
             "Your message and bot instructions together must be under 8,000 characters.",
           );
+        const turnId = beginPendingChat(s.id, text);
         const r = await host.marsAssistant.request({
           action: "send",
           workspace: chatWorkspace,
           id: s.id,
           text: prompt,
           seenMessages: chat()?.messages.length ?? 0,
+          turnId,
           consent: true,
         });
+        if (disposed || generation !== workspaceGeneration) return;
         if (!r.ok) throw new Error(r.error);
         chats = r.sessions;
         configured = r.configured;
@@ -631,6 +870,7 @@ export function createDesktopUI(host: DesktopHost) {
             task: t,
             launch_key: id,
           });
+          if (disposed || generation !== workspaceGeneration) return;
           if (!r.ok) throw new Error(r.error.message);
           s.taskId = r.result.task_id;
           tasks.unshift(r.result);
@@ -646,15 +886,19 @@ export function createDesktopUI(host: DesktopHost) {
       s.updatedAt = Date.now();
       save();
     } catch (error) {
+      if (disposed || generation !== workspaceGeneration) return;
       notice =
         error instanceof Error
           ? error.message
           : "The session could not start. Your draft is saved.";
     } finally {
+      clearPendingChat();
       busy = false;
-      render();
-      await refresh();
-      void loadDetails();
+      if (!disposed) {
+        render();
+        await refresh();
+        void loadDetails();
+      }
     }
   }
   async function startTask() {
@@ -899,6 +1143,16 @@ export function createDesktopUI(host: DesktopHost) {
     });
   }
   function rail() {
+    const profile = button(
+      data.profile.name.slice(0, 1).toUpperCase(),
+      () => {
+        profileOpen = !profileOpen;
+        render();
+      },
+      "profile-avatar",
+    );
+    profile.setAttribute("aria-label", "Profile menu");
+    profile.setAttribute("aria-expanded", String(profileOpen));
     const nav = (id: Page, label: string, glyph: string) => {
       const b = iconButton(
         label,
@@ -912,7 +1166,11 @@ export function createDesktopUI(host: DesktopHost) {
     return el(
       "nav",
       { class: "rail", "aria-label": "Main navigation" },
-      button("M", () => newSession(), "brand-mark"),
+      el(
+        "div",
+        { class: "desktop-brand" },
+        button("M", () => newSession(), "brand-mark"),
+      ),
       el(
         "div",
         { class: "rail-main" },
@@ -921,6 +1179,9 @@ export function createDesktopUI(host: DesktopHost) {
         nav("needs", "Needs you", "needs"),
         nav("sessions", "Sessions", "sessions"),
         nav("mods", "Mods", "mods"),
+        ide ? nav("editor", "Editor", "editor") : null,
+        nav("knowledge", "Knowledge", "knowledge"),
+        host.marsTeamChat ? nav("team", "Team Chat", "team") : null,
       ),
       el(
         "div",
@@ -928,14 +1189,7 @@ export function createDesktopUI(host: DesktopHost) {
         nav("customize", "Customizations", "customize"),
         nav("settings", "Settings", "settings"),
         nav("help", "Help", "help"),
-        button(
-          data.profile.name.slice(0, 1).toUpperCase(),
-          () => {
-            profileOpen = !profileOpen;
-            render();
-          },
-          "profile-avatar",
-        ),
+        profile,
       ),
     );
   }
@@ -1101,6 +1355,10 @@ export function createDesktopUI(host: DesktopHost) {
       home: activeBot().name,
       bots: "Bots",
       sessions: "Sessions",
+      editor: "Editor",
+      knowledge: "Knowledge",
+      team: "Team Chat",
+      sample: "Recorded sample",
       needs: "Needs you",
       mods: "Mods",
       settings: "Settings",
@@ -1157,8 +1415,10 @@ export function createDesktopUI(host: DesktopHost) {
     checked: boolean,
     onChange: (value: boolean) => void,
     disabled = false,
+    focusKey?: string,
   ) {
     const input = el("input", { type: "checkbox" });
+    if (focusKey) input.setAttribute("data-focus", focusKey);
     input.checked = checked;
     input.disabled = disabled;
     input.addEventListener("change", () => onChange(input.checked));
@@ -1415,7 +1675,10 @@ export function createDesktopUI(host: DesktopHost) {
             chatConsent,
             (v) => {
               chatConsent = v;
+              render();
             },
+            busy,
+            "chat-consent",
           ),
       el(
         "p",
@@ -1427,41 +1690,77 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
   }
+  function chatMessage(role: "user" | "assistant", content: Child) {
+    return el(
+      "article",
+      { class: `message ${role}` },
+      el(
+        "div",
+        { class: "message-avatar" },
+        role === "user" ? data.profile.name.slice(0, 1) : badge(activeBot()),
+      ),
+      el(
+        "div",
+        { class: "message-copy" },
+        el(
+          "strong",
+          {},
+          role === "user" ? data.profile.name : activeBot().name,
+        ),
+        el("div", { class: "message-text" }, content),
+      ),
+    );
+  }
   function sessionView() {
     const t = task();
     const c = chat();
+    const pending = pendingChat?.id === sessionId ? pendingChat : undefined;
     if (t) return taskView(t);
     const conversation = el("div", {
-      class: `conversation ${c ? "has-messages" : ""}`,
+      class: `conversation ${c || pending ? "has-messages" : ""}`,
     });
-    if (c) {
+    if (c || pending) {
       conversation.append(
         el(
           "div",
           { class: "messages" },
-          ...c.messages.map((m) => {
-            return el(
-              "article",
-              { class: `message ${m.role}` },
-              el(
-                "div",
-                { class: "message-avatar" },
-                m.role === "user"
-                  ? data.profile.name.slice(0, 1)
-                  : badge(activeBot()),
-              ),
-              el(
-                "div",
-                { class: "message-copy" },
-                el(
-                  "strong",
-                  {},
-                  m.role === "user" ? data.profile.name : activeBot().name,
-                ),
-                el("div", { class: "message-text" }, m.content),
-              ),
+          ...(c?.messages ?? []).map((m, index, messages) => {
+            const reply =
+              m.role === "assistant"
+                ? new StreamRenderer(
+                    shellDoc,
+                    useGenUIActions(
+                      messages,
+                      index,
+                      busy
+                        ? "Wait for the current reply."
+                        : !configured
+                          ? "Connect a model to send a response."
+                          : !chatConsent
+                            ? "Allow sharing this chat with your model to send a response."
+                            : undefined,
+                      chatCards,
+                      (action) => void interact(action),
+                    ),
+                  )
+                : undefined;
+            reply?.append(m.content, true);
+            return chatMessage(
+              m.role,
+              reply
+                ? (reply.element as unknown as HTMLElement)
+                : m.interaction
+                  ? describeAction(m.interaction)
+                  : m.content,
             );
           }),
+          pending ? chatMessage("user", pending.prompt) : null,
+          pending
+            ? chatMessage(
+                "assistant",
+                pending.view.element as unknown as HTMLElement,
+              )
+            : null,
         ),
       );
     } else {
@@ -1486,10 +1785,20 @@ export function createDesktopUI(host: DesktopHost) {
         el(
           "section",
           { class: "welcome" },
-          badge(activeBot(), true),
+          activeBot().id === "mars" && intro
+            ? el(
+                "div",
+                {
+                  class: "intro-slot",
+                  "data-welcome-mark": "",
+                  "aria-hidden": "true",
+                },
+                el("div", { class: "orbit-mark" }),
+              )
+            : badge(activeBot(), true),
           el(
             "h1",
-            {},
+            { id: "welcome-heading", tabindex: "-1" },
             activeBot().id === "mars"
               ? "What would you like to work on?"
               : `What’s next for ${activeBot().name}?`,
@@ -1522,6 +1831,11 @@ export function createDesktopUI(host: DesktopHost) {
                 "plus",
               )
             : null,
+          button(
+            "Explore a recorded sample",
+            () => navigate("sample"),
+            "sample-link",
+          ),
         ),
       );
     }
@@ -1957,6 +2271,10 @@ export function createDesktopUI(host: DesktopHost) {
         "Every idea, investigation, and piece of work in one place.",
         button("New session", () => newSession(), "button primary", "plus"),
       ),
+      renderProjectProgress(shellDoc, {
+        tasks,
+        available: workbenchAvailable,
+      }) as unknown as HTMLElement,
       input,
       list.length
         ? el(
@@ -2547,7 +2865,11 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function render() {
     if (disposed) return;
-    const focus = doc.activeElement?.getAttribute("data-focus");
+    const focus =
+      doc.activeElement?.getAttribute("data-focus") ??
+      doc.activeElement?.getAttribute("data-focus-key");
+    const scrollSelector =
+      ".rail,.sidebar-scroll,.page-content,.conversation,.detail-body,.team-messages,.knowledge-main,.recorded-sample";
     const active = doc.activeElement;
     const selection =
       active instanceof HTMLTextAreaElement ||
@@ -2555,9 +2877,7 @@ export function createDesktopUI(host: DesktopHost) {
         ? { start: active.selectionStart, end: active.selectionEnd }
         : undefined;
     const scroll = Array.from(
-      root?.querySelectorAll<HTMLElement>(
-        ".sidebar-scroll,.page-content,.conversation,.detail-body",
-      ) ?? [],
+      root?.querySelectorAll<HTMLElement>(scrollSelector) ?? [],
     ).map((node) => ({ className: node.className, top: node.scrollTop }));
     const dark =
       data.appearance === "dark" ||
@@ -2578,15 +2898,40 @@ export function createDesktopUI(host: DesktopHost) {
             ? sessionsPage()
             : page === "needs"
               ? needsPage()
-              : page === "mods"
-                ? modsPage()
-                : page === "settings"
-                  ? settingsPage()
-                  : page === "customize"
-                    ? customizePage()
-                    : page === "profile"
-                      ? profilePage()
-                      : helpPage();
+              : page === "editor"
+                ? (ide?.element as unknown as HTMLElement | undefined)
+                : page === "knowledge"
+                  ? (renderKnowledge(shellDoc, {
+                      tasks: workbenchAvailable ? tasks : [],
+                      knowledge,
+                      ...(contextTask ? { selectedTask: contextTask } : {}),
+                      ...(contextError ? { eventsError: contextError } : {}),
+                      onInspectContext: (id) => void inspectContext(id),
+                      onRefresh: () => {
+                        const selected = contextTask ?? task() ?? tasks[0];
+                        if (selected) void inspectContext(selected.task_id);
+                      },
+                    }) as unknown as HTMLElement)
+                  : page === "team"
+                    ? (renderTeamChatPane(
+                        shellDoc,
+                        team.view(teamAgentsFromContext(contextTask)),
+                      ) as unknown as HTMLElement)
+                    : page === "sample"
+                      ? (renderSample(
+                          shellDoc,
+                          () => newSession(),
+                          () => navigate("home"),
+                        ) as unknown as HTMLElement)
+                      : page === "mods"
+                        ? modsPage()
+                        : page === "settings"
+                          ? settingsPage()
+                          : page === "customize"
+                            ? customizePage()
+                            : page === "profile"
+                              ? profilePage()
+                              : helpPage();
     root?.replaceChildren(
       rail(),
       sidebar(),
@@ -2632,18 +2977,28 @@ export function createDesktopUI(host: DesktopHost) {
           )
         : el("span", { hidden: "" }),
     );
+    intro?.inspect(
+      page === "home" && !task() && !chat() && activeBot().id === "mars"
+        ? initialLoad
+          ? "loading"
+          : "welcome"
+        : "other",
+    );
     for (const item of scroll) {
       const node = Array.from(
-        root?.querySelectorAll<HTMLElement>(
-          ".sidebar-scroll,.page-content,.conversation,.detail-body",
-        ) ?? [],
+        root?.querySelectorAll<HTMLElement>(scrollSelector) ?? [],
       ).find((n) => n.className === item.className);
       if (node) node.scrollTop = item.top;
     }
     if (focus) {
       const next = Array.from(
-        root?.querySelectorAll<HTMLElement>("[data-focus]") ?? [],
-      ).find((n) => n.getAttribute("data-focus") === focus);
+        root?.querySelectorAll<HTMLElement>("[data-focus], [data-focus-key]") ??
+          [],
+      ).find(
+        (n) =>
+          (n.getAttribute("data-focus") ?? n.getAttribute("data-focus-key")) ===
+          focus,
+      );
       next?.focus({ preventScroll: true });
       if (
         selection &&
@@ -2659,6 +3014,7 @@ export function createDesktopUI(host: DesktopHost) {
   const onKey = (event: KeyboardEvent) => {
     if (event.isComposing) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if (page === "editor") return;
       event.preventDefault();
       navigate("sessions");
       doc.querySelector<HTMLInputElement>(".page-search")?.focus();
@@ -2677,6 +3033,7 @@ export function createDesktopUI(host: DesktopHost) {
   host.marsAssistant?.onWorkbenchChanged?.(() => {
     stash();
     workspaceGeneration++;
+    clearPendingChat();
     events = [];
     payloadCache.clear();
     detailsNeedRefresh = true;
@@ -2685,11 +3042,17 @@ export function createDesktopUI(host: DesktopHost) {
     diff = undefined;
     detailGeneration++;
     description = undefined;
+    workbenchAvailable = false;
     tasks = [];
+    clearContext();
     chats = [];
+    chatCards.clear();
+    chatConsent = false;
     configured = false;
     chatWorkspace = undefined;
+    render();
     void refresh();
+    if (page === "editor") void ide?.load();
   });
   const stopExtensions = host.marsExtensions?.onChanged?.(
     () => void loadExtensions(),
@@ -2710,6 +3073,11 @@ export function createDesktopUI(host: DesktopHost) {
     disposed = true;
     clearInterval(timer);
     stopExtensions?.();
+    stopChatDeltas?.();
+    clearPendingChat();
+    ide?.dispose();
+    intro?.dispose();
+    team.close();
     doc.removeEventListener("keydown", onKey);
     stash();
   };

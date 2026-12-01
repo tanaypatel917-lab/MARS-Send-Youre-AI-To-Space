@@ -70,6 +70,7 @@ function statusKind(status: number): BridgeErrorKind | undefined {
 }
 
 function codeKind(code: string): BridgeErrorKind | undefined {
+  if (code === "invalid_request") return "protocol";
   if (code === "unauthorized" || code === "unauthenticated")
     return "unauthorized";
   if (code === "forbidden" || code === "permission_denied") return "forbidden";

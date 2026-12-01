@@ -178,6 +178,7 @@ esac
     },
     assistant: createAssistantPreloadApi({
       on: (channel, listener) => ipc.on(channel, listener),
+      removeListener: (channel, listener) => ipc.off(channel, listener),
       invoke: async () => ({
         ok: true,
         workspace: desktop.chatContext().workspace,

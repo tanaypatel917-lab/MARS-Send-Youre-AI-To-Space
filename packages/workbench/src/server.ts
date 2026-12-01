@@ -65,7 +65,11 @@ export interface WorkbenchOperations {
     options?: CreateOptions,
   ): Promise<Task>;
   list(context: RequestContext): Promise<Task[]>;
-  inspect(context: RequestContext, taskId: string): Promise<InspectResult>;
+  inspect(
+    context: RequestContext,
+    taskId: string,
+    includeContextMap?: boolean,
+  ): Promise<InspectResult>;
   journal?(
     context: RequestContext,
     taskId: string,
@@ -306,7 +310,11 @@ async function dispatch(
       return taskList.parse(await api.list(context));
     case "tasks.inspect":
       return InspectResultSchema.parse(
-        await api.inspect(context, request.params.task_id),
+        await api.inspect(
+          context,
+          request.params.task_id,
+          request.params.include_context_map,
+        ),
       );
     case "tasks.journal":
       if (!api.journal) throw new WorkbenchError("unavailable");

@@ -307,12 +307,12 @@ test.each([false, true])(
         doc.root,
         (el) => el.tagName === "BUTTON" && el.textContent.includes(label),
       )[0];
-    button("Tasks")?.click();
+    button("Sessions")?.click();
     button("Settings")?.click();
     expect(doc.root.textContent).toContain(
       configured ? "Key present" : "No key added",
     );
-    expect(button("Tasks")?.getAttribute("aria-pressed")).toBe("false");
+    expect(button("Sessions")?.getAttribute("aria-pressed")).toBe("false");
     button(configured ? "Manage API key" : "Add API key")?.click();
     expect(calls).toEqual(["load", "settings"]);
     expect(

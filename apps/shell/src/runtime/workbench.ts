@@ -1,4 +1,4 @@
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { loadModelRegistry } from "@mars/providers";
 import { createWorkbenchService } from "@mars/workbench";
@@ -57,6 +57,7 @@ async function serve(): Promise<void> {
       verifiedExportsOnly,
     } = StartSchema.parse(JSON.parse(line));
     const scope = { owner_id: "local", project_id: basename(state) };
+    const graphify = process.env.MARS_DESKTOP_GRAPHIFY_WRAPPER;
     const extensions = projectExtensions(source, state, scope, undefined, {
       onExpired(id) {
         process.stdout.write(`${EXPIRED_PREFIX}${id}\n`);
@@ -75,6 +76,9 @@ async function serve(): Promise<void> {
       ...(verifiedExportsOnly !== undefined ? { verifiedExportsOnly } : {}),
       stateRoot: state,
       scope,
+      ...(graphify && isAbsolute(graphify)
+        ? { knowledgeGraph: { command: [graphify], osWrapper: true } }
+        : {}),
       mcp: extensions.runtime,
       port: 0,
       registry: await loadModelRegistry({

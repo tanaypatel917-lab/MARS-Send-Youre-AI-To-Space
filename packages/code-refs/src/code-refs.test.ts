@@ -72,6 +72,7 @@ const POISONED_ENV: Record<string, string> = {
 };
 
 const NFD_NAME = "cafe\u0301.txt";
+const CARON_NAME = "J\u030c.md";
 
 function fixtureGit(cwd: string, home: string, ...args: string[]): string {
   const result = Bun.spawnSync(
@@ -227,6 +228,7 @@ describe.skipIf(!GIT)("@mars/code-refs", () => {
     c2 = fixtureGit(repoDir, fixtureHome, "rev-parse", "HEAD");
 
     writeFileSync(join(repoDir, "docs", NFD_NAME), "d\u00e9compos\u00e9\n");
+    writeFileSync(join(repoDir, "docs", CARON_NAME), "combining caron\n");
     fixtureGit(repoDir, fixtureHome, "add", "-A");
     fixtureGit(repoDir, fixtureHome, "commit", "-q", "-m", "c3");
     c3 = fixtureGit(repoDir, fixtureHome, "rev-parse", "HEAD");
@@ -984,6 +986,18 @@ describe.skipIf(!GIT)("@mars/code-refs", () => {
         state: "ok",
         matches: [{ path: `docs/${NFD_NAME}`, rank: 1 }],
       });
+    });
+
+    test("matches full and partial paths whose lowercase form composes differently", async () => {
+      const path = `docs/${CARON_NAME}`;
+      for (const query of [path, "docs/ǰ.md", "docs/J", "docs/j"]) {
+        expect(
+          await search({ repo_id: "main-repo", commit_sha: c3, query }),
+        ).toMatchObject({
+          state: "ok",
+          matches: [{ path, rank: 2 }],
+        });
+      }
     });
 
     test("invalid, unknown and unavailable inputs", async () => {

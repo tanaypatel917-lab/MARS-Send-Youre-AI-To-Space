@@ -5134,7 +5134,7 @@ test.skipIf(process.platform !== "linux")(
         if (lookupStatus === "ready")
           return {
             status: "ready",
-            artifact: artifact(binding.workspace_id, binding.revision),
+            artifact: artifact(binding.workspace_id, "r1"),
           };
         if (lookupStatus === "stale")
           return { status: "stale", built_for: "r0", current: "r1" };
@@ -5176,6 +5176,17 @@ test.skipIf(process.platform !== "linux")(
       { knowledgeGraph },
     );
     await api.create(context(), task());
+    const pendingLookups = bindings.length;
+    expect(await api.inspect(context(), "task")).not.toHaveProperty(
+      "context_map",
+    );
+    expect(
+      (await api.inspect(context(), "task", true)).context_map,
+    ).toMatchObject({
+      memory: null,
+      graph: { state: "unavailable", nodes: [], edges: [] },
+    });
+    expect(bindings).toHaveLength(pendingLookups);
     await api.start(context(), {
       task_id: "task",
       expected_revision: 0,
@@ -5209,6 +5220,21 @@ test.skipIf(process.platform !== "linux")(
       approvals: { read: true },
     });
     const tools = required(session.options.knowledgeGraph);
+    const visual = (await api.inspect(context(), "task", true)).context_map;
+    expect(visual?.graph).toMatchObject({
+      state: "ready",
+      revision: "r1",
+      truncated: false,
+      nodes: [
+        {
+          id: "node-0",
+          label: "OriginalMapVerifier",
+          source_file: "src/verifier.ts",
+        },
+      ],
+    });
+    expect(JSON.stringify(visual)).not.toContain(f.root);
+    expect(JSON.stringify(visual)).not.toContain("capability");
     expect(await tools.query({ kind: "communities" })).toBe(
       "query:communities:r1",
     );
@@ -5221,6 +5247,13 @@ test.skipIf(process.platform !== "linux")(
     expect(await tools.query({ kind: "communities" })).toBe(
       "query:communities:r2",
     );
+    // Even an incorrectly ready service response cannot expose stale nodes.
+    const moved = (await api.inspect(context(), "task", true)).context_map;
+    expect(moved?.graph).toMatchObject({
+      state: "stale",
+      nodes: [],
+      edges: [],
+    });
     f.workspace.reopen = reopen;
     expect(await tools.build()).toContain("mars_graph_build · built");
     const events: Array<{ event_type: string; producer: string }> = [];
@@ -5252,6 +5285,13 @@ test.skipIf(process.platform !== "linux")(
     );
     expect(secondLaunch.knowledge_graph).toBeUndefined();
     expect(second.options.knowledgeGraph).toBeDefined();
+    expect(
+      (await api.inspect(context(), "task-2", true)).context_map?.graph,
+    ).toMatchObject({
+      state: "stale",
+      nodes: [],
+      edges: [],
+    });
     second.finish("completed");
     await second.disposed;
     await api.close();

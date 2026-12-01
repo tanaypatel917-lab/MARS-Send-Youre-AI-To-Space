@@ -13,6 +13,8 @@
     "fixture-workbench": "bun scripts/fixture-workbench.ts"
   },
   "dependencies": {
+    "@lezer/common": "1.5.7",
+    "@lezer/markdown": "1.4.3",
     "@mars/contracts": "workspace:*",
     "@mars/mcp-client": "workspace:*",
     "@mars/providers": "workspace:*",
@@ -20,7 +22,9 @@
     "@mars/team-chat": "workspace:*",
     "@mars/ui-core": "workspace:*",
     "@mars/workbench": "workspace:*",
-    "zod": "3.25.76"
+    "diff": "8.0.4",
+    "zod": "3.25.76",
+    "zod-to-json-schema": "3.24.6"
   },
   "devDependencies": {
     "@modelcontextprotocol/server": "2.4.0",

@@ -1,19 +1,32 @@
 import type {
   ConversationPage,
   ConversationSummary,
+  MentionIndex,
   MessageView,
   ReactionEmoji,
+  ReferenceInput,
   ReferencePreview,
+  ReplyContext,
   TeamCapabilities,
   TeamServiceLabel,
   UserView,
 } from "@mars/team-chat";
+import {
+  TEAM_CHAT_MAX_MESSAGE_CHARS,
+  type TeamChatBridgeApi,
+} from "../shared/team-chat";
 import { h, type ShellDocument, type ShellElement } from "./dom";
+import {
+  renderReferenceComposer,
+  renderTeamAgents,
+  type TeamAgent,
+} from "./reference-composer";
 import { untrusted } from "./untrusted";
 
 export interface TeamChatViewState {
   available: boolean;
   open: boolean;
+  connected?: boolean;
   loading?: boolean;
   error?: string;
   /** Non-fatal action failure shown beside the composer, which stays editable. */
@@ -26,13 +39,19 @@ export interface TeamChatViewState {
   activeConversationId?: string;
   activeView?: ConversationPage;
   draft: string;
+  draftReferences?: ReferenceInput[];
+  draftReply?: ReplyContext | null;
+  mentionIndex?: MentionIndex;
+  searchPaths?: TeamChatBridgeApi["team.searchCode"];
+  agents?: TeamAgent[];
   searchQuery: string;
   searchHits?: MessageView[];
   resolvedRefs: Record<string, ReferencePreview>;
   onClose?: () => void;
   onSelectConversation?: (conversationId: string) => void;
-  onDraftChange?: (text: string) => void;
-  onSend?: (text: string) => void;
+  onDraftChange?: (text: string, references?: ReferenceInput[]) => void;
+  onSend?: (text: string, references?: ReferenceInput[]) => void;
+  onReply?: (message: MessageView | null) => void;
   onTogglePin?: (conversationId: string, pinned: boolean) => void;
   onToggleReaction?: (
     messageId: string,
@@ -88,7 +107,7 @@ function renderMessage(
     const resolved = state.resolvedRefs[key];
     const refLabel =
       ref.state === "ok"
-        ? `Inspect ${ref.path}`
+        ? `Inspect ${ref.path}${ref.line_start === null ? "" : `:${ref.line_start}-${ref.line_end}`} @ ${ref.short_sha}`
         : `Ref ${ref.reference_id} (restricted)`;
     const resolveBtn = h(
       doc,
@@ -108,8 +127,16 @@ function renderMessage(
       if (resolved.state === "ok") {
         preview = untrusted(
           doc,
-          resolved.lines.map((l) => `${l.number}: ${l.text}`).join("\n"),
-          `team chat reference · ${resolved.path}`,
+          resolved.lines
+            .filter(
+              (l) =>
+                !resolved.highlight ||
+                (l.number >= resolved.highlight.start &&
+                  l.number <= resolved.highlight.end),
+            )
+            .map((l) => `${l.number}: ${l.text}`)
+            .join("\n"),
+          `team chat reference · ${resolved.path} @ ${resolved.short_sha}`,
         );
       } else {
         preview = h(
@@ -151,6 +178,20 @@ function renderMessage(
       )
     : null;
 
+  const reply = h(
+    doc,
+    "button",
+    {
+      type: "button",
+      class: "team-reply-btn",
+      "data-reply-message": message.message_id,
+      disabled: message.conversation_id !== state.activeConversationId,
+      "aria-label": `Quote reply to ${author}`,
+    },
+    "Quote reply",
+  );
+  reply.addEventListener("click", () => state.onReply?.(message));
+
   return h(
     doc,
     "article",
@@ -162,6 +203,15 @@ function renderMessage(
       h(doc, "strong", {}, author),
       h(doc, "span", { class: "muted" }, formatMessageTime(message.created_at)),
     ),
+    message.reply_to
+      ? h(
+          doc,
+          "div",
+          { class: "team-reply-quote" },
+          h(doc, "strong", {}, message.reply_to.author_name),
+          h(doc, "p", {}, message.reply_to.excerpt),
+        )
+      : null,
     h(
       doc,
       "pre",
@@ -173,6 +223,7 @@ function renderMessage(
     ),
     ...(refNodes.length > 0 ? refNodes : []),
     reactionBar,
+    reply,
   );
 }
 
@@ -247,7 +298,11 @@ export function renderTeamChatPane(
             doc,
             "span",
             { class: "entry-badge" },
-            state.label === "FIXTURE" ? "Local demo" : state.label,
+            state.connected === false
+              ? "Not connected"
+              : state.label === "FIXTURE"
+                ? "Local demo"
+                : state.label,
           )
         : null,
     ),
@@ -410,7 +465,9 @@ export function renderTeamChatPane(
               { class: "muted" },
               state.loading
                 ? "Loading conversation…"
-                : "Select a conversation to view messages.",
+                : state.activeConversationId
+                  ? "No messages yet. Start the conversation below."
+                  : "No conversations yet. Connect your team to start a conversation.",
             ),
           ]),
   );
@@ -424,9 +481,10 @@ export function renderTeamChatPane(
     "data-focus-key": "team-composer",
   });
   composerInput.value = state.draft;
+  let references = [...(state.draftReferences ?? [])];
   composerInput.addEventListener("input", (event) => {
     const next = (event.target as { value?: string } | undefined)?.value ?? "";
-    state.onDraftChange?.(next);
+    state.onDraftChange?.(next, references);
   });
 
   const sendBtn = h(
@@ -441,8 +499,8 @@ export function renderTeamChatPane(
   );
   const sendMessage = () => {
     const body = (composerInput.value ?? state.draft).trim();
-    if (!body) return;
-    state.onSend?.(body);
+    if (!body && references.length === 0) return;
+    state.onSend?.(body, references);
   };
   sendBtn.addEventListener("click", sendMessage);
   composerInput.addEventListener("keydown", (event) => {
@@ -462,11 +520,62 @@ export function renderTeamChatPane(
     }
   });
 
+  const referenceComposer = renderReferenceComposer(doc, {
+    index: {
+      ...state.mentionIndex,
+      repos: state.mentionIndex?.repos ?? [],
+      users: state.users,
+    },
+    references,
+    agents: state.agents ?? [],
+    searchPaths: state.searchPaths,
+    onReferences: (next) => {
+      references = next;
+      state.onDraftChange?.(composerInput.value ?? "", references);
+    },
+    onMention: (text) => {
+      const current = composerInput.value ?? "";
+      const next = `${current}${current && !current.endsWith(" ") ? " " : ""}${text} `;
+      if (next.length > TEAM_CHAT_MAX_MESSAGE_CHARS) return;
+      composerInput.value = next;
+      state.onDraftChange?.(next, references);
+      composerInput.focus();
+    },
+  });
+  const clearReply = h(
+    doc,
+    "button",
+    { type: "button", "aria-label": "Cancel quoted reply" },
+    "Cancel",
+  );
+  clearReply.addEventListener("click", () => state.onReply?.(null));
+  const replyDraft = state.draftReply
+    ? h(
+        doc,
+        "div",
+        { class: "team-reply-draft" },
+        h(
+          doc,
+          "div",
+          {},
+          h(doc, "strong", {}, `Replying to ${state.draftReply.author_name}`),
+          h(doc, "p", {}, state.draftReply.excerpt),
+        ),
+        clearReply,
+      )
+    : null;
   const composer = h(
     doc,
     "div",
     { class: "team-composer" },
-    composerInput,
+    h(
+      doc,
+      "div",
+      { class: "team-composer-body" },
+      replyDraft,
+      referenceComposer,
+      composerInput,
+    ),
     sendBtn,
   );
   const notice = state.notice
@@ -502,6 +611,7 @@ export function renderTeamChatPane(
         },
         h(doc, "h2", { class: "eyebrow" }, "Conversations"),
         h(doc, "ul", { class: "team-conv-list" }, ...convItems),
+        renderTeamAgents(doc, state.agents ?? []),
       ),
       h(
         doc,
