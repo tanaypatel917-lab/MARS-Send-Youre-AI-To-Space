@@ -46,7 +46,7 @@
     },
     "apps/shell": {
       "name": "@mars/shell",
-      "version": "0.0.2",
+      "version": "0.0.3",
       "dependencies": {
         "@lezer/common": "1.5.7",
         "@lezer/markdown": "1.4.3",
