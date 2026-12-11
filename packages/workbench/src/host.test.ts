@@ -6749,6 +6749,47 @@ test("a failed foreground run records the step that failed before the task turns
   await api.close();
 });
 
+test("event pages validate every payload before returning and preserve the cursor boundary", async () => {
+  const f = await fixture();
+  const api = await f.makeHost();
+  await api.create(context(), task());
+  const ids = [];
+  for (let index = 0; index < 99; index++) {
+    const appended = await f.store.appendEvent(
+      { ...context(), request_id: `event-page-${index}` },
+      "task",
+      {
+        event_type: "tool.completed",
+        run_id: "page-test",
+        producer: "test",
+        versions: [{ component: "test", revision: "1" }],
+        payload: { index },
+      },
+    );
+    ids.push(appended.event_id);
+  }
+  await f.store.appendEvent(
+    { ...context(), request_id: "event-page-private" },
+    "task",
+    {
+      event_type: "tool.completed",
+      run_id: "page-test",
+      producer: "test",
+      versions: [{ component: "test", revision: "1" }],
+      payload: { path: join(f.root, "isolated") },
+    },
+  );
+  const page = await api.events(context(), "task");
+  expect(page).toHaveLength(100);
+  expect(page.slice(1).map((event) => event.event_id)).toEqual(ids);
+  await expect(
+    api.events(context(), "task", required(ids.at(-1))),
+  ).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await api.close();
+});
+
 test("unreadable launch metadata fails inspect and events instead of reading as not launched", async () => {
   const f = await fixture();
   const api = await f.makeHost();

@@ -21,6 +21,7 @@ import type { RepositoryMapProvider } from "@mars/context";
 import type {
   ArtifactRef,
   Budget,
+  EventEnvelope,
   ExecutionProvider,
   PatchExport,
   RequestContext,
@@ -3811,15 +3812,25 @@ export async function createWorkbenchHost(
     },
     async events(context, taskId, cursor) {
       checkContext(context);
-      const events = [];
+      const events: EventEnvelope[] = [];
       const patterns = await privatePatterns(context, taskId);
       for await (const event of options.store.events(context, taskId, cursor)) {
-        assertPublicBytes(
-          await options.store.artifacts.get(context, event.payload),
-          patterns,
-        );
         events.push(event);
         if (events.length >= 100) break;
+      }
+      const artifacts = options.store.artifacts;
+      if (artifacts.verifyBatch) {
+        await artifacts.verifyBatch(
+          context,
+          events.map((event) => event.payload),
+          (bytes) => assertPublicBytes(bytes, patterns),
+        );
+      } else {
+        for (const event of events)
+          assertPublicBytes(
+            await artifacts.get(context, event.payload),
+            patterns,
+          );
       }
       return events;
     },

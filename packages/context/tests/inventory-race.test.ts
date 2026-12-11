@@ -175,6 +175,42 @@ test("inventory stays contained when a directory is swapped at any check callbac
   }
 }, 30_000);
 
+test("an anchored scan keeps reading from the opened directory after its path is replaced", async () => {
+  const base = await mkdtemp(join(tmpdir(), "mars-context-pinned-"));
+  const root = join(base, "root");
+  const src = join(root, "src");
+  const outside = join(base, "outside");
+  try {
+    mkdirSync(src, { recursive: true });
+    mkdirSync(outside);
+    for (const name of ["a.ts", "b.ts"]) {
+      writeFileSync(join(src, name), source);
+      writeFileSync(join(outside, name), outsideSource);
+    }
+    let checks = 0;
+    const result = await inventory({
+      root,
+      confinement: "anchored",
+      limits: DEFAULT_REPOSITORY_MAP_LIMITS,
+      previous: new Map(),
+      check: () => {
+        // Root and src walks, the src entry, and two file entries.
+        if (++checks === 5) {
+          renameSync(src, join(base, "moved"));
+          symlinkSync(outside, src);
+        }
+      },
+    });
+    expect(checks).toBe(5);
+    expect(result.files.map((file) => [file.path, file.text])).toEqual([
+      ["src/a.ts", source],
+      ["src/b.ts", source],
+    ]);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 test("rejects a fake proc-fd root before traversal", async () => {
   const base = await mkdtemp(join(tmpdir(), "mars-context-no-proc-"));
   const root = join(base, "root");
