@@ -96,6 +96,12 @@ export interface ArtifactStore {
     mediaType: string,
   ): Promise<ArtifactRef>;
   get(context: RequestContext, ref: ArtifactRef): Promise<Uint8Array>;
+  /** Validate and visit each artifact within a single scoped read snapshot. */
+  verifyBatch?(
+    context: RequestContext,
+    refs: readonly ArtifactRef[],
+    verify: (bytes: Uint8Array) => void,
+  ): Promise<void>;
 }
 
 export interface AppendEventInput {
@@ -472,12 +478,12 @@ function hostPrivatePaths(binding: UpstreamSessionBinding): Set<string> {
 }
 
 interface PrivateNeedles {
-  readonly exact: ReadonlySet<string>;
-  readonly roots: ReadonlySet<string>;
+  readonly exact: readonly string[];
+  readonly roots: readonly string[];
 }
 
 function exactNeedles(paths: ReadonlySet<string>): PrivateNeedles {
-  return { exact: paths, roots: new Set() };
+  return { exact: [...paths].flatMap(textForms), roots: [] };
 }
 
 function textForms(value: string): string[] {
@@ -501,15 +507,9 @@ function containsHostPrivateText(
   text: string,
   needles: PrivateNeedles,
 ): boolean {
-  for (const privatePath of needles.exact) {
-    for (const form of textForms(privatePath)) {
-      if (text.includes(form)) return true;
-    }
-  }
+  for (const form of needles.exact) if (text.includes(form)) return true;
   for (const root of needles.roots) {
-    for (const form of textForms(root)) {
-      if (containsRootAtBoundary(text, form)) return true;
-    }
+    if (containsRootAtBoundary(text, root)) return true;
   }
   return false;
 }
@@ -802,6 +802,9 @@ export async function createTaskStore(
     configuredHostPrivateRoots.add(lexicalRoot);
     configuredHostPrivateRoots.add(realRoot);
   }
+  const configuredRootForms = [...configuredHostPrivateRoots].flatMap(
+    textForms,
+  );
   const maxArtifactBytes = options.maxArtifactBytes ?? 64 * 1024 * 1024;
   const rootDir = prepareRoot(options);
   const dbPath = path.join(rootDir, "tasks.sqlite");
@@ -826,6 +829,7 @@ export async function createTaskStore(
         created_at TEXT NOT NULL,
         PRIMARY KEY (scope_key, task_id)
       );
+      CREATE INDEX IF NOT EXISTS tasks_by_scope ON tasks (scope_key);
       CREATE TABLE IF NOT EXISTS events (
         scope_key TEXT NOT NULL,
         task_id TEXT NOT NULL,
@@ -1013,7 +1017,19 @@ export async function createTaskStore(
     if (!row) fail("not_found", NOT_FOUND_MESSAGE);
     return row;
   };
-  const verifyTaskRow = (row: TaskRow): Task => {
+  const taskArtifact = (
+    key: string,
+    id: string,
+  ): Omit<ArtifactRow, "scope_key" | "artifact_id"> | null =>
+    db
+      .query(
+        "SELECT sha256, media_type, byte_length FROM artifacts WHERE scope_key = ? AND artifact_id = ?",
+      )
+      .get(key, id) as Omit<ArtifactRow, "scope_key" | "artifact_id"> | null;
+  const verifyTaskRow = (
+    row: TaskRow,
+    artifacts?: Map<string, NonNullable<ReturnType<typeof taskArtifact>>>,
+  ): Task => {
     let value: unknown;
     try {
       value = JSON.parse(row.record_json);
@@ -1032,23 +1048,18 @@ export async function createTaskStore(
       fail("corrupt_record", "Corrupt task record");
     }
     for (const ref of parsed.data.artifacts) {
-      const artifact = db
-        .query(
-          "SELECT sha256, media_type, byte_length FROM artifacts WHERE scope_key = ? AND artifact_id = ?",
-        )
-        .get(row.scope_key, ref.artifact_id) as Omit<
-        ArtifactRow,
-        "scope_key" | "artifact_id"
-      > | null;
+      const cached = artifacts?.get(ref.artifact_id);
+      const artifact = cached ?? taskArtifact(row.scope_key, ref.artifact_id);
       if (
         !artifact ||
         artifact.sha256 !== ref.sha256 ||
         artifact.media_type !== ref.media_type ||
         artifact.byte_length !== ref.byte_length ||
-        artifactId(ref.media_type, ref.sha256) !== ref.artifact_id
+        (!cached && artifactId(ref.media_type, ref.sha256) !== ref.artifact_id)
       ) {
         fail("corrupt_record", "Corrupt task artifact reference");
       }
+      if (!cached) artifacts?.set(ref.artifact_id, artifact);
     }
     return parsed.data;
   };
@@ -1519,19 +1530,8 @@ export async function createTaskStore(
   const validateTaskArtifacts = (key: string, task: Task): void => {
     for (const ref of task.artifacts) assertArtifactOwned(key, ref);
   };
-  const readBinding = (
-    key: string,
-    taskId: string,
-  ): UpstreamSessionBinding | null => {
-    const row = db
-      .query(
-        "SELECT record_json, record_sha256 FROM session_bindings WHERE scope_key = ? AND task_id = ?",
-      )
-      .get(key, taskId) as {
-      record_json: string;
-      record_sha256: string;
-    } | null;
-    if (!row) return null;
+  type BindingRow = Pick<TaskRow, "record_json" | "record_sha256">;
+  const verifyBindingRow = (row: BindingRow): UpstreamSessionBinding => {
     let value: unknown;
     try {
       value = JSON.parse(row.record_json);
@@ -1541,29 +1541,39 @@ export async function createTaskStore(
     if (sha256(canonicalJson(value)) !== row.record_sha256) {
       fail("corrupt_record", "Corrupt upstream session binding");
     }
-    return parseJson(
-      row.record_json,
-      bindingSchema,
-      "upstream session binding",
-    );
+    const parsed = bindingSchema.safeParse(value);
+    if (!parsed.success)
+      fail("corrupt_record", "Corrupt upstream session binding");
+    return parsed.data;
+  };
+  const readBinding = (
+    key: string,
+    taskId: string,
+  ): UpstreamSessionBinding | null => {
+    const row = db
+      .query(
+        "SELECT record_json, record_sha256 FROM session_bindings WHERE scope_key = ? AND task_id = ?",
+      )
+      .get(key, taskId) as BindingRow | null;
+    return row ? verifyBindingRow(row) : null;
   };
   const hostPrivatePathsForScope = (key: string): Set<string> => {
     const rows = db
-      .query("SELECT task_id FROM session_bindings WHERE scope_key = ?")
-      .all(key) as Array<{ task_id: string }>;
+      .query(
+        "SELECT record_json, record_sha256 FROM session_bindings WHERE scope_key = ?",
+      )
+      .all(key) as BindingRow[];
     const paths = new Set<string>();
-    for (const { task_id: taskId } of rows) {
-      const binding = readBinding(key, taskId);
-      if (!binding) fail("corrupt_record", "Corrupt upstream session binding");
-      for (const privatePath of hostPrivatePaths(binding)) {
+    for (const row of rows) {
+      for (const privatePath of hostPrivatePaths(verifyBindingRow(row))) {
         paths.add(privatePath);
       }
     }
     return paths;
   };
   const privateNeedles = (key: string): PrivateNeedles => ({
-    exact: hostPrivatePathsForScope(key),
-    roots: configuredHostPrivateRoots,
+    exact: [...hostPrivatePathsForScope(key)].flatMap(textForms),
+    roots: configuredRootForms,
   });
   const assertNoHostPathLeak = (key: string, value: unknown): void => {
     const paths = privateNeedles(key);
@@ -1700,6 +1710,10 @@ export async function createTaskStore(
     }
   };
 
+  const verifyArtifactPrivacy = (data: Uint8Array, needles: PrivateNeedles) => {
+    if (containsHostPrivateText(new TextDecoder().decode(data), needles))
+      fail("corrupt_record", "Artifact contains host-private data");
+  };
   const artifactStore: ArtifactStore = {
     async put(context, data, mediaType) {
       const { scopeKey: key, context: parsed } = contextFor(context);
@@ -1733,15 +1747,20 @@ export async function createTaskStore(
     async get(context, refInput) {
       const { scopeKey: key } = contextFor(context);
       const data = readArtifactBytes(key, refInput);
-      if (
-        containsHostPrivateText(
-          new TextDecoder().decode(data),
-          privateNeedles(key),
-        )
-      ) {
-        fail("corrupt_record", "Artifact contains host-private data");
-      }
+      verifyArtifactPrivacy(data, privateNeedles(key));
       return data;
+    },
+    async verifyBatch(context, refs, verify) {
+      const { scopeKey: key } = contextFor(context);
+      if (!refs.length) return;
+      db.transaction(() => {
+        const needles = privateNeedles(key);
+        for (const ref of refs) {
+          const data = readArtifactBytes(key, ref);
+          verifyArtifactPrivacy(data, needles);
+          verify(data);
+        }
+      })();
     },
   };
 
@@ -2021,17 +2040,23 @@ export async function createTaskStore(
     },
     async list(context) {
       const { scopeKey: key } = contextFor(context);
-      const rows = db
-        .query(
-          "SELECT scope_key, task_id, record_json, record_sha256, COALESCE(updated_at, created_at) AS updated_at FROM tasks WHERE scope_key = ? ORDER BY rowid",
-        )
-        .all(key) as (TaskRow & { updated_at: string })[];
-      return rows.map((row) => {
-        const task = verifyTaskRow(row);
-        return task.created_by_kind === "bot"
-          ? { ...task, updated_at: row.updated_at }
-          : task;
-      });
+      return db.transaction(() => {
+        const rows = db
+          .query(
+            "SELECT scope_key, task_id, record_json, record_sha256, COALESCE(updated_at, created_at) AS updated_at FROM tasks WHERE scope_key = ? ORDER BY rowid",
+          )
+          .all(key) as (TaskRow & { updated_at: string })[];
+        const artifacts = new Map<
+          string,
+          NonNullable<ReturnType<typeof taskArtifact>>
+        >();
+        return rows.map((row) => {
+          const task = verifyTaskRow(row, artifacts);
+          return task.created_by_kind === "bot"
+            ? { ...task, updated_at: row.updated_at }
+            : task;
+        });
+      })();
     },
     async listFolders(context, botId) {
       const { scopeKey: key } = contextFor(context);

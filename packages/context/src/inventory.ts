@@ -217,7 +217,8 @@ async function inventoryInternal(
     names.sort(compare);
     for (const name of names) {
       check();
-      if (!(await directoryStillSafe())) {
+      // Anchored paths resolve through the still-open descriptor, not its original name.
+      if (confinement !== "anchored" && !(await directoryStillSafe())) {
         skip("symlink");
         return;
       }

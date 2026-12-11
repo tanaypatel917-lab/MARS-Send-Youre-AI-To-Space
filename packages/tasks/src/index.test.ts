@@ -702,6 +702,39 @@ describe("@mars/tasks durable store", () => {
     await store.close();
   });
 
+  test("lists shared artifact references in insertion order and revalidates metadata per call", async () => {
+    const rootDir = makeRoot();
+    const store = await openStore(rootDir);
+    try {
+      const artifact = await store.artifacts.put(
+        context("shared-artifact"),
+        new TextEncoder().encode("shared"),
+        "text/plain",
+      );
+      const records = ["z-task", "a-task"].map((id) => ({
+        ...makeTask(id),
+        artifacts: [artifact],
+      }));
+      for (const task of records)
+        await store.create(context(task.task_id), task);
+      expect(await store.list(context())).toEqual(records);
+
+      const db = new Database(path.join(rootDir, "tasks.sqlite"));
+      try {
+        db.query(
+          "UPDATE artifacts SET byte_length = byte_length + 1 WHERE artifact_id = ?",
+        ).run(artifact.artifact_id);
+      } finally {
+        db.close();
+      }
+      await expect(store.list(context())).rejects.toMatchObject({
+        code: "corrupt_record",
+      });
+    } finally {
+      await store.close();
+    }
+  });
+
   test("detects record tampering, missing events, and truncated artifacts", async () => {
     const rootDir = makeRoot();
     const store = await openStore(rootDir);
@@ -1978,6 +2011,18 @@ describe("@mars/tasks durable store", () => {
     expect(getMessage).not.toContain(sessionFile);
     expect(getMessage).not.toContain(journalDirectory);
     expect(getMessage).not.toContain(path.basename(sessionFile));
+    const verifyBatch = store.artifacts.verifyBatch;
+    if (!verifyBatch) throw new Error("Expected durable batch verifier");
+    const visited: Uint8Array[] = [];
+    await expect(
+      verifyBatch(context(), [storedBeforeBinding], (data) => {
+        visited.push(data);
+      }),
+    ).rejects.toMatchObject({
+      code: "corrupt_record",
+      message: "Artifact contains host-private data",
+    });
+    expect(visited).toEqual([]);
     let putError: unknown;
     try {
       await store.artifacts.put(
