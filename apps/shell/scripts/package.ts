@@ -25,6 +25,7 @@ import {
 import { createLoopbackTransport } from "../src/main/transport";
 import { buildShell } from "./build";
 import { buildUpstream } from "./build-upstream";
+import { stagePackagedNativeAddons } from "./native-addons";
 
 const shell = resolve(import.meta.dir, "..");
 const repo = resolve(shell, "../..");
@@ -202,6 +203,7 @@ async function packageMac(stage: string) {
     join(contents, "MacOS", "MARS"),
   );
   await stageApp(resources, stage);
+  await stagePackagedNativeAddons(join(contents, "MacOS"), resources);
   const plist = join(contents, "Info.plist");
   for (const [key, value] of [
     ["CFBundleExecutable", "MARS"],
@@ -265,7 +267,9 @@ async function packageLinux(stage: string) {
   await cp(electron, app, { recursive: true, verbatimSymlinks: true });
   await rename(join(app, "electron"), join(app, "mars"));
   await chmod(join(app, "chrome-sandbox"), 0o4755);
-  await stageApp(join(app, "resources"), stage);
+  const resources = join(app, "resources");
+  await stageApp(resources, stage);
+  await stagePackagedNativeAddons(app, resources);
   await copyFile(icon, join(locals, "pixmaps", "mars.png"));
   await writeFile(
     join(locals, "applications", "mars.desktop"),

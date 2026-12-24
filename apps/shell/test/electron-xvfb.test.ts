@@ -15,7 +15,7 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { serveWorkbench, WorkbenchError } from "@mars/workbench";
 import shellManifest from "../package.json" with { type: "json" };
 import { buildShell } from "../scripts/build";
@@ -38,6 +38,7 @@ const CAN_RUN_ELECTRON_XVFB = HAS_ELECTRON && HAS_XVFB;
 /** CI sets this so a missing Electron binary or Xvfb fails instead of skipping. */
 const REQUIRE_ELECTRON_XVFB = process.env.MARS_REQUIRE_ELECTRON_XVFB === "1";
 const PACKAGED_ELECTRON = process.env.MARS_PACKAGED_ELECTRON;
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
 
 function stopXvfb(child: ReturnType<typeof spawn> | undefined) {
   if (child?.pid === undefined || child.exitCode !== null) return;
@@ -371,12 +372,15 @@ test("readiness polling does not retry renderer exceptions", async () => {
   expect(attempts).toBe(1);
 });
 
-test.skipIf(!PACKAGED_ELECTRON)(
+test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
   "installed MARS opens its own workbench and workspace mods without a connection file",
   async () => {
+    if (!Bun.which("bwrap"))
+      throw new Error("bubblewrap is required to hide the build checkout");
     const home = await mkdtemp(join(tmpdir(), "mars-installed-"));
     const children: ReturnType<typeof spawn>[] = [];
     const config = join(home, "config");
+    let loadedAddon: string | undefined;
     const launch = async () => {
       const port = await freePort();
       const mainPort = await freePort();
@@ -384,6 +388,23 @@ test.skipIf(!PACKAGED_ELECTRON)(
         "xvfb-run",
         [
           "-a",
+          "bwrap",
+          "--ro-bind",
+          "/",
+          "/",
+          "--bind",
+          "/tmp",
+          "/tmp",
+          "--dev-bind",
+          "/dev",
+          "/dev",
+          "--proc",
+          "/proc",
+          "--tmpfs",
+          REPO_ROOT,
+          "--chdir",
+          "/tmp",
+          "--",
           PACKAGED_ELECTRON as string,
           `--inspect=${mainPort}`,
           `--remote-debugging-port=${port}`,
@@ -417,6 +438,30 @@ test.skipIf(!PACKAGED_ELECTRON)(
         await waitForPageTarget(mainPort, 15_000, "node"),
       );
       try {
+        const native = await main.evaluate<{
+          path: string | null;
+          resourcesPath: string;
+        }>(`(() => {
+          const fs = process.getBuiltinModule("fs");
+          const entry = fs.readFileSync("/proc/self/maps", "utf8")
+            .split("\\n")
+            .find((line) => line.includes("pi_natives.") && line.includes(".node"));
+          return {
+            path: entry ? entry.slice(entry.indexOf("/")) : null,
+            resourcesPath: process.resourcesPath,
+          };
+        })()`);
+        const nativePath = native.path ?? "";
+        expect(nativePath).toContain(
+          `${native.resourcesPath}/workbench/node_modules/.bun/`,
+        );
+        expect(nativePath).toMatch(
+          /pi_natives\.linux-(?:x64|arm64)(?:-(?:baseline|modern))?\.node/,
+        );
+        if (loadedAddon !== nativePath) {
+          loadedAddon = nativePath;
+          console.log(`Installed MARS loaded ${loadedAddon}`);
+        }
         await main.evaluate(`const dialog = process.getBuiltinModule("module").createRequire(process.resourcesPath+"/app/main.cjs")("electron").dialog;
           const show = dialog.showMessageBox;
           dialog.showMessageBox = (...args) => args.at(-1)?.detail?.startsWith("Git status and diff")
